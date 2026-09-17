@@ -36,23 +36,30 @@
 - **Fast Lossless Muxing (< 0.5s)**: รวมเสียงกับภาพด้วย FFmpeg Stream Copy ไม่ต้องเรนเดอร์ใหม่ ภาพคมชัดระดับ Bit-perfect 100%
 - **เปิดดูและ Export ทันที**: มีปุ่มเล่นวิดีโอบนเครื่องทันที และปุ่มเซฟเป็นไฟล์ MP4 พร้อมเสียง
 
-### 3. 📹 Video Extractor (Ananta & Universal)
+### 3. 🔐 USM Cutscene Decryptor & Remuxer (Honkai: Star Rail & CRI Sofdec2)
+- **ถอดรหัสและแปลงไฟล์ `.usm` เป็น `.mp4` อัตโนมัติ**: รองรับทั้งคัตซีนเนื้อเรื่อง (Story Cutscenes), วิดีโอไกด์ (Guides), และท่าทางตัวละคร (Avatar Show) ของ *Honkai: Star Rail* และเกมที่ใช้ CRI Sofdec2
+- **แก้ปัญหาเสียงซ่า/เสียงดิจิทัลรบกวน 100%**: ด้วยระบบถอดรหัส CRI ADX / HCA Audio Key Masking แบบสมบูรณ์ แปลงเป็นสัญญาณเสียง 48,000 Hz Stereo คมชัดระดับสตูดิโอ ไร้เสียง Noise รบกวน
+- **บรรจุคีย์ถอดรหัสในตัว 194+ Keys**: ตรวจจับและดึงคีย์ถอดรหัสของคัตซีน HSR ทุกเวอร์ชัน (ตั้งแต่ CBT ถึงปัจจุบัน) อัตโนมัติ พร้อมตรวจจับไฟล์ที่ไม่เข้ารหัสให้อัตโนมัติ
+- **Multi-Track Audio Muxing**: เลือกรวมเสียงพากย์ 4 ภาษา (🇨🇳 จีน, 🇺🇸 อังกฤษ, 🇯🇵 ญี่ปุ่น, 🇰🇷 เกาหลี) ลงในไฟล์ MP4 เดียวกัน โดยสามารถกดสลับแทร็กภาษาใน Player (เช่น VLC, Windows Media Player) ได้ทันที หรือเลือกแปลงเฉพาะภาษาที่ต้องการ
+- **Lossless Stream Copying**: ถอดรหัสและ Pack กลับเป็น MP4 ด้วย FFmpeg ในเวลาเพียงไม่กี่วินาทีโดยไม่ต้อง Encode วิดีโอใหม่ (รักษาความคมชัด 2K/4K เดิมไว้ 100%)
+
+### 4. 📹 Video Extractor (Ananta & Universal)
 - สกัดคลิปวิดีโอเกมเพลย์และสกิลไกด์ **186+ คลิป** จาก `StreamingAssets/numPath/*.data` ออกมาเป็นไฟล์ MP4 แท้
 - กู้คืนชื่อและโครงสร้างไดเรกทอรีเดิมตามที่ระบุในไฟล์ดัชนีของตัวเกม (`Movies/Mobile/Guide/...`, `SceneEffect/...`, `UI/...`)
 - ดึงวิดีโอหน้าล็อกอินแบบ QHD (`v02_login_bg.mp4`)
 - มีระบบ **4K Upscaling** ด้วย Lanczos Algorithm ผ่าน FFmpeg
 
-### 4. 🎵 Audio & Voiceovers Extractor
+### 5. 🎵 Audio & Voiceovers Extractor
 - Unpack กล่องเสียง Wwise SoundBanks (`.pck`)
 - สกัดและแปลงเสียงพากย์ 3 ภาษา (จีน, ญี่ปุ่น, อังกฤษ) เป็นไฟล์ `.wav` คุณภาพสูง 48kHz ด้วย `vgmstream`
 - ดึงเพลงประกอบ BGM (Streams) และเอฟเฟกต์เสียง SFX ครบถ้วน
 
-### 5. 🧊 3D Models & Textures
+### 6. 🧊 3D Models & Textures
 - ดึงโมเดล 3D (Mesh, GameObject) ออกมาเป็นไฟล์ `.obj` / `.gltf`
 - ดึง Texture2D และ UI Sprites ออกมาเป็น `.png`
 - รองรับการทำงานร่วมกับ **AnimeStudio Engine** (`--game NetEase`) และ Type Definitions จาก `DummyDlls`
 
-### 6. 📦 Data Mining & Game Configs
+### 7. 📦 Data Mining & Game Configs
 - ดึงสารบัญ VFS ดั้งเดิม **227,378 ไฟล์** ผ่าน C++ Native VFS Bridge เชื่อมต่อ `CoreLib.dll`
 - Export พิกัดตำแหน่ง NPC และจุดเกิดยานพาหนะทั่วแผนที่โลก (`sceneitem_placements.json`)
 - Export ตาราง Lua RPC signatures, Game Constants, และ Handlers

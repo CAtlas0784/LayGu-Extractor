@@ -14,11 +14,19 @@ from typing import Optional, List, Dict, Tuple
 from .utils import ProgressLogger, format_size
 
 class VideoExtractor:
-    def __init__(self, streaming_assets: str, output_dir: str, ffmpeg_path: Optional[str] = None, logger: Optional[ProgressLogger] = None):
+    def __init__(self, streaming_assets: str, output_dir: str, ffmpeg_path: Optional[str] = None, vgmstream_path: Optional[str] = None, logger: Optional[ProgressLogger] = None):
         self.streaming_assets = os.path.normpath(streaming_assets)
         self.output_dir = os.path.normpath(os.path.join(output_dir, "videos"))
         self.ffmpeg_path = ffmpeg_path if (ffmpeg_path and os.path.exists(ffmpeg_path)) else None
+        self.vgmstream_path = vgmstream_path if (vgmstream_path and os.path.exists(vgmstream_path)) else None
         self.logger = logger or ProgressLogger()
+        self.usm_converter = None
+        if self.ffmpeg_path and self.vgmstream_path:
+            try:
+                from .usm_converter import UsmConverter
+                self.usm_converter = UsmConverter(self.ffmpeg_path, self.vgmstream_path, logger=self.logger)
+            except Exception as e:
+                self.logger.log(f"[WARN] Could not initialize USM Converter: {e}")
 
     def _read_movie_path_list(self) -> List[str]:
         """Read the list of internal movie paths if available."""
@@ -265,4 +273,30 @@ class VideoExtractor:
 
         self.logger.log(f"[DONE] Universal video scan complete! Scanned {scanned_count} files, extracted {len(found_videos)} videos into: {generic_out}")
         return found_videos
+
+    def convert_usm_file(self, usm_path: str, out_dir: Optional[str] = None, preferred_audio: str = "multi") -> Optional[str]:
+        """Convert a single USM file into an MP4 with clear audio and proper decryption."""
+        if not self.usm_converter:
+            self.logger.log("[ERROR] USM Converter is not ready (requires ffmpeg and vgmstream in settings).")
+            return None
+        out_dir = out_dir or os.path.join(self.output_dir, "converted_usm")
+        return self.usm_converter.convert_usm(usm_path, out_dir, preferred_audio=preferred_audio)
+
+    def convert_all_usm(self, usm_files: Optional[List[str]] = None, out_dir: Optional[str] = None, preferred_audio: str = "multi") -> List[str]:
+        """Convert all extracted USM files to MP4."""
+        if not self.usm_converter:
+            self.logger.log("[ERROR] USM Converter is not ready (requires ffmpeg and vgmstream in settings).")
+            return []
+        out_dir = out_dir or os.path.join(self.output_dir, "converted_usm")
+        if usm_files is None:
+            usm_files = []
+            if os.path.exists(self.output_dir):
+                for root, _, files in os.walk(self.output_dir):
+                    for f in files:
+                        if f.lower().endswith(".usm"):
+                            usm_files.append(os.path.join(root, f))
+        if not usm_files:
+            self.logger.log("[*] No .usm files found to convert.")
+            return []
+        return self.usm_converter.convert_batch(usm_files, out_dir, preferred_audio=preferred_audio)
 

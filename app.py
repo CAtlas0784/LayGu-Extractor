@@ -940,6 +940,59 @@ class InfiniteLayguApp(ctk.CTk):
                                       command=self._scan_universal_videos)
         btn_univ_vids.pack(fill="x", padx=16, pady=6)
 
+        # USM Cutscene Decryptor & Remuxer Card
+        usm_card = ctk.CTkFrame(p, fg_color="#1e212b", corner_radius=10, border_width=1, border_color="#303545")
+        usm_card.pack(fill="x", padx=16, pady=10)
+
+        usm_title = ctk.CTkLabel(usm_card, text="🔐 USM Cutscene Decryptor & Remuxer (Honkai: Star Rail & CRI Sofdec2)",
+                                 font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), text_color="#ffffff")
+        usm_title.pack(anchor="w", padx=14, pady=(12, 4))
+
+        usm_desc = ctk.CTkLabel(usm_card, text="ถอดรหัสและแปลงไฟล์ .usm เป็น .mp4 พร้อมเสียงพากย์แท้ 4 ภาษา (จีน, อังกฤษ, ญี่ปุ่น, เกาหลี) ไร้เสียงซ่า 100% ด้วย 194+ Keys ในตัว",
+                                font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#9da5b4")
+        usm_desc.pack(anchor="w", padx=14, pady=(0, 10))
+
+        opt_row = ctk.CTkFrame(usm_card, fg_color="transparent")
+        opt_row.pack(fill="x", padx=14, pady=(0, 10))
+
+        ctk.CTkLabel(opt_row, text="ภาษาเสียง (Audio Track):", font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#d0d4dc").pack(side="left", padx=(0, 10))
+        self.usm_lang_var = ctk.StringVar(value="🌐 Multi-Track (รวมทุกภาษา สลับได้ใน Player)")
+        self.usm_lang_dropdown = ctk.CTkOptionMenu(
+            opt_row,
+            values=[
+                "🌐 Multi-Track (รวมทุกภาษา สลับได้ใน Player)",
+                "🇨🇳 Chinese (จีน)",
+                "🇺🇸 English (อังกฤษ)",
+                "🇯🇵 Japanese (ญี่ปุ่น)",
+                "🇰🇷 Korean (เกาหลี)"
+            ],
+            variable=self.usm_lang_var,
+            width=320, height=32,
+            fg_color="#2c3e50", button_color="#34495e"
+        )
+        self.usm_lang_dropdown.pack(side="left")
+
+        usm_btn_row = ctk.CTkFrame(usm_card, fg_color="transparent")
+        usm_btn_row.pack(fill="x", padx=14, pady=(0, 12))
+
+        btn_conv_all_usm = ctk.CTkButton(
+            usm_btn_row,
+            text="⚡ Convert All Extracted .usm to .mp4 (แปลงทุกไฟล์ใน Output)",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            fg_color="#e67e22", hover_color="#d35400", height=38, corner_radius=8,
+            command=lambda: self._run_job(self._job_convert_all_usm)
+        )
+        btn_conv_all_usm.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        btn_select_usm = ctk.CTkButton(
+            usm_btn_row,
+            text="📁 Select Specific .usm File(s)... (เลือกไฟล์ USM เพื่อแปลง)",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            fg_color="#27ae60", hover_color="#219653", height=38, corner_radius=8,
+            command=self._select_and_convert_usm
+        )
+        btn_select_usm.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
         btn_upscale = ctk.CTkButton(p, text="✨ Upscale Extracted Videos to 4K UHD (3840x2160 Lanczos via FFmpeg)",
                                     font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
                                     fg_color="#8e44ad", hover_color="#73368c", height=40, corner_radius=8,
@@ -1367,8 +1420,43 @@ class InfiniteLayguApp(ctk.CTk):
         if not folder:
             return
         def job(logger):
-            v = VideoExtractor(self.cfg.get("streaming_assets", folder), self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), logger=logger)
+            v = VideoExtractor(self.cfg.get("streaming_assets", folder), self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
             v.scan_generic_directory(folder)
+        self._run_job(job)
+
+    def _get_selected_usm_lang(self) -> str:
+        val = getattr(self, "usm_lang_var", None)
+        if not val:
+            return "multi"
+        txt = val.get()
+        if "Chinese" in txt:
+            return "cn"
+        if "English" in txt:
+            return "en"
+        if "Japanese" in txt:
+            return "jp"
+        if "Korean" in txt:
+            return "kr"
+        return "multi"
+
+    def _job_convert_all_usm(self, logger):
+        target = self.cfg.get("streaming_assets") or self.game_root_var.get()
+        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+        pref = self._get_selected_usm_lang()
+        v.convert_all_usm(preferred_audio=pref)
+
+    def _select_and_convert_usm(self):
+        files = filedialog.askopenfilenames(
+            title="Select USM Video Files to Decrypt and Convert",
+            filetypes=[("CRI USM Files", "*.usm"), ("All Files", "*.*")]
+        )
+        if not files:
+            return
+        pref = self._get_selected_usm_lang()
+        def job(logger):
+            target = self.cfg.get("streaming_assets") or self.game_root_var.get()
+            v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+            v.convert_all_usm(usm_files=list(files), preferred_audio=pref)
         self._run_job(job)
 
     def _scan_universal_audio(self):
@@ -1383,7 +1471,7 @@ class InfiniteLayguApp(ctk.CTk):
     # Job implementations
     def _job_extract_videos(self, logger):
         target = self.cfg.get("streaming_assets") or self.game_root_var.get()
-        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), logger=logger)
+        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
         numpath = os.path.join(target, "numPath")
         if os.path.exists(numpath):
             v.extract_all()
@@ -1394,7 +1482,7 @@ class InfiniteLayguApp(ctk.CTk):
 
     def _job_upscale_videos(self, logger):
         target = self.cfg.get("streaming_assets") or self.game_root_var.get()
-        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), logger=logger)
+        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
         vid_dir = os.path.join(self.output_dir_var.get(), "videos")
         login_v = os.path.join(vid_dir, "login", "v02_login_bg.mp4")
         if os.path.exists(login_v):
