@@ -14,7 +14,7 @@
 
 ## 🌟 ฟีเจอร์หลัก (Key Features)
 
-### 1. 🌐 Universal Multi-Game Support (ใช้งานได้กับทุกเกม)
+### 1. 🌐 Universal Multi-Game Support (ใช้งานได้กับทุกเกม (มั้ง))
 - **เปลี่ยนโฟลเดอร์เกมเป้าหมายได้อย่างอิสระ**: มีปุ่ม `🎮 Change Game...` ให้ชี้ไปยังโฟลเดอร์เกมใดก็ได้บนเครื่อง
 - **Universal Video Scanner**: สแกนค้นหาวิดีโอที่ฝังอยู่ในไฟล์ข้อมูลของเกมใดๆ (ตรวจจับ MP4, CRI USM, WebM, MKV, Bink BK2, AVI จาก Magic Bytes โดยตรง)
 - **Universal Audio Scanner**: สแกนค้นหา Wwise SoundBanks (`.pck`, `.bnk`) หรือเสียง RIFF ในโฟลเดอร์เกมใดๆ และแปลงเป็น `.wav` ผ่าน `vgmstream`
