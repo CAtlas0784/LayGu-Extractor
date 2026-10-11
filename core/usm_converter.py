@@ -13,6 +13,7 @@ import sys
 import json
 import struct
 import subprocess
+import time
 from typing import Optional, Dict, List, Tuple
 from pathlib import Path
 from .utils import ProgressLogger, format_size, InterruptedJobError
@@ -110,17 +111,31 @@ def decrypt_audio_packet(packet: bytes, audio_key: bytes) -> bytes:
     return bytes(data)
 
 
+def compute_hsr_key(video_name: str, version_key: int) -> int:
+    """
+    Compute Honkai: Star Rail USM decryption key using the official hash algorithm.
+    (Compatible with PyCriUsm and CRI Sofdec2 keygen specifications).
+    """
+    video_name_bytes = video_name.encode("utf-8")
+    name_hash = 0
+    for b in video_name_bytes:
+        name_hash = (name_hash * 11 + b) & 0xFFFFFFFFFFFFFFFF
+    return ((version_key + name_hash) & 0xFFFFFFFFFFFFFFFF) % 72043514036987937
+
+
 class UsmConverter:
     def __init__(
         self,
         ffmpeg_path: str,
         vgmstream_path: str,
         keys_file: Optional[str] = None,
-        logger: Optional[ProgressLogger] = None
+        logger: Optional[ProgressLogger] = None,
+        debug: bool = False,
     ):
         self.ffmpeg_path = ffmpeg_path
         self.vgmstream_path = vgmstream_path
         self.logger = logger or ProgressLogger()
+        self.debug = debug
         self.keys: Dict[str, int] = {}
         self._load_keys(keys_file)
 
@@ -135,6 +150,7 @@ class UsmConverter:
         if os.path.exists(assets_keys):
             candidates.append(assets_keys)
         
+        t0 = time.perf_counter()
         for cand in candidates:
             try:
                 with open(cand, "r", encoding="utf-8") as f:
@@ -149,19 +165,49 @@ class UsmConverter:
             except Exception as e:
                 self.logger.log(f"[WARN] Failed to load keys from {cand}: {e}")
 
+        elapsed = time.perf_counter() - t0
         if self.keys:
             self.logger.log(f"[*] USM Converter loaded {len(self.keys)} cutscene decryption keys.")
+        if self.debug:
+            self.logger.log(f"[DEBUG] Key loading took {elapsed:.3f}s")
+
+    def register_key(self, video_stem: str, key: int):
+        """Register or override a decryption key at runtime."""
+        self.keys[video_stem] = int(key)
 
     def get_key_for_file(self, usm_path: str) -> Optional[int]:
         """Find decryption key for given USM file based on filename."""
         stem = Path(usm_path).stem
+        # 1. Exact match
         if stem in self.keys:
             return self.keys[stem]
+
+        # 2. Case-insensitive exact match
+        stem_lower = stem.lower()
+        for k, v in self.keys.items():
+            if k.lower() == stem_lower:
+                return v
+
+        # 3. Strip _f / _m gender suffix
         if stem.endswith("_f") or stem.endswith("_m"):
             base_stem = stem[:-2]
             if base_stem in self.keys:
                 return self.keys[base_stem]
+            for k, v in self.keys.items():
+                if k.lower() == base_stem.lower():
+                    return v
+
+        # 4. If filename doesn't have suffix, check if _f or _m exists in keys
+        for suffix in ("_f", "_m"):
+            cand = f"{stem}{suffix}"
+            if cand in self.keys:
+                return self.keys[cand]
+            for k, v in self.keys.items():
+                if k.lower() == cand.lower():
+                    return v
+
         return None
+
 
     def convert_usm(
         self,

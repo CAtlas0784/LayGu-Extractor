@@ -3,7 +3,7 @@ InfiniteLaygu Extractor - Universal Game Asset Suite, Media Inspector & Multilin
 4K High-DPI Modern Desktop UI built with CustomTkinter.
 Supports:
 - Universal Asset Extraction across Any Game or Custom Folder (Videos, 3D Models, Audio/Wwise, Datamine)
-- Pre-configured High-Performance Pipeline for Project Mugen / Ananta CBT (Client 4229938)
+- Pre-configured High-Performance Pipeline for games with numPath / StreamingAssets structure
 - In-App Cutscene Player & Asset Dependency Inspector with Strict Audio Syncing (No fake tracks, Native priority)
 - High-Performance Paginated UI rendering (0% lag on 4K multi-monitor dragging)
 """
@@ -108,8 +108,8 @@ class PurgeConfirmModal(ctk.CTkToplevel):
             ctk.CTkLabel(row, text=txt, font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#ecf0f1").pack(side="left")
             ctk.CTkLabel(row, text=f"{count:,} ไฟล์  |  {size_fmt}", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), text_color="#3498db").pack(side="right")
 
-        add_item_row("🌐 วิดีโอ Generic", self.stats["generic"]["cnt"], self.stats["generic"]["fmt"], "Star Rail / เกมอื่นๆ ที่สแกน")
-        add_item_row("🎬 วิดีโอคัตซีน Ananta", self.stats["ananta"]["cnt"], self.stats["ananta"]["fmt"], "Gameplay, Guides & Login")
+        add_item_row("🌐 วิดีโอ Generic", self.stats["generic"]["cnt"], self.stats["generic"]["fmt"], "เกมอื่นๆ ที่สแกน")
+        add_item_row("🎬 วิดีโอคัตซีน (numPath)", self.stats["numpath"]["cnt"], self.stats["numpath"]["fmt"], "Gameplay, Guides & Login")
         add_item_row("🎵 ไฟล์เสียง Wwise", self.stats["audio"]["cnt"], self.stats["audio"]["fmt"], "Voiceovers & BGM")
 
         misc_cnt = self.stats["models"]["cnt"] + self.stats["datamine"]["cnt"]
@@ -135,7 +135,7 @@ class PurgeConfirmModal(ctk.CTkToplevel):
             # Option 1: Generic only
             btn_gen = ctk.CTkButton(
                 btn_box,
-                text=f"🗑️ ลบเฉพาะไฟล์ Generic (Star Rail ฯลฯ คืนพื้นที่ {self.stats['generic']['fmt']})",
+                text=f"🗑️ ลบเฉพาะไฟล์ Generic ที่สแกนมา (คืนพื้นที่ {self.stats['generic']['fmt']})",
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
                 fg_color="#d35400", hover_color="#b94a00", height=38, corner_radius=8,
                 command=lambda: self._choose("generic")
@@ -203,6 +203,15 @@ class InfiniteLayguApp(ctk.CTk):
         self.load_more_btn: Optional[ctk.CTkButton] = None
         self._search_timer = None
 
+        # File Watcher state
+        self._watcher_thread: Optional[threading.Thread] = None
+        self._watcher_running = False
+        self._watcher_watch_dir: Optional[str] = None
+        self._watcher_seen: set = set()
+        self.watcher_folder_var = ctk.StringVar(value="")
+        self.watcher_status_var = ctk.StringVar(value="⏸️  ยังไม่ได้เริ่ม")
+        self.watcher_count_var = ctk.StringVar(value="จับได้ 0 ไฟล์")
+
         self._build_ui()
         self._check_environment()
         self._init_player_catalog()
@@ -244,6 +253,7 @@ class InfiniteLayguApp(ctk.CTk):
         self.tab_mods = self.tabview.add(" 🧊 3D Models & Textures ")
         self.tab_audi = self.tabview.add(" 🎵 Audio & Voices ")
         self.tab_data = self.tabview.add(" 📦 Data Mining ")
+        self.tab_watch = self.tabview.add(" 👁️ File Watcher ")
 
         self._build_dashboard_tab()
         self._build_player_tab()
@@ -251,6 +261,7 @@ class InfiniteLayguApp(ctk.CTk):
         self._build_models_tab()
         self._build_audio_tab()
         self._build_datamine_tab()
+        self._build_watcher_tab()
 
         # 3. Bottom Console & Progress Bar
         bottom = ctk.CTkFrame(self, height=160, corner_radius=12, fg_color=("#1e2029", "#181920"))
@@ -944,11 +955,11 @@ class InfiniteLayguApp(ctk.CTk):
         usm_card = ctk.CTkFrame(p, fg_color="#1e212b", corner_radius=10, border_width=1, border_color="#303545")
         usm_card.pack(fill="x", padx=16, pady=10)
 
-        usm_title = ctk.CTkLabel(usm_card, text="🔐 USM Cutscene Decryptor & Remuxer (Honkai: Star Rail & CRI Sofdec2)",
+        usm_title = ctk.CTkLabel(usm_card, text="🔐 USM Cutscene Decryptor & Remuxer (CRI Sofdec2 Engine)",
                                  font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), text_color="#ffffff")
         usm_title.pack(anchor="w", padx=14, pady=(12, 4))
 
-        usm_desc = ctk.CTkLabel(usm_card, text="ถอดรหัสและแปลงไฟล์ .usm เป็น .mp4 พร้อมเสียงพากย์แท้ 4 ภาษา (จีน, อังกฤษ, ญี่ปุ่น, เกาหลี) ไร้เสียงซ่า 100% ด้วย 194+ Keys ในตัว",
+        usm_desc = ctk.CTkLabel(usm_card, text="ถอดรหัสและแปลงไฟล์ .usm เป็น .mp4 พร้อมเสียงพากย์แท้ 4 ภาษา (จีน, อังกฤษ, ญี่ปุ่น, เกาหลี) ไร้เสียงซ่า 100% ด้วยฐานข้อมูล 896+ Keys ในตัว (CRI Sofdec2 ใช้ใน Honkai: Star Rail, Sega, Unity ฯลฯ)",
                                 font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#9da5b4")
         usm_desc.pack(anchor="w", padx=14, pady=(0, 10))
 
@@ -972,12 +983,46 @@ class InfiniteLayguApp(ctk.CTk):
         )
         self.usm_lang_dropdown.pack(side="left")
 
+        # Chapter Filter Selection Row
+        chap_row = ctk.CTkFrame(usm_card, fg_color="transparent")
+        chap_row.pack(fill="x", padx=14, pady=(0, 10))
+
+        ctk.CTkLabel(chap_row, text="เลือกบท (Chapter Filter):", font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#d0d4dc").pack(side="left", padx=(0, 10))
+        self.usm_chapter_var = ctk.StringVar(value="🌐 ทั้งหมด (All Chapters & Videos)")
+        self.usm_chapter_dropdown = ctk.CTkOptionMenu(
+            chap_row,
+            values=[
+                "🌐 ทั้งหมด (All Chapters & Videos)",
+                "🚀 บทนำ / Chapter 0: Herta Space Station (Chap00)",
+                "❄️ บทที่ 1 / Chapter 1: Jarilo-VI Belobog (Chap01)",
+                "🏮 บทที่ 2 / Chapter 2: Xianzhou Luofu (Chap02)",
+                "🎭 บทที่ 3 / Chapter 3: Penacony (Chap03)",
+                "🏛️ บทที่ 4 / Chapter 4: Amphoreus (Chap04)",
+                "🔍 อื่นๆ / ทั่วไป (Non-Chapter / Guides / Others)",
+                "✏️ กำหนดคำค้นหาเอง (Custom Keyword Filter)"
+            ],
+            variable=self.usm_chapter_var,
+            width=360, height=32,
+            fg_color="#2c3e50", button_color="#34495e",
+            command=self._on_usm_chapter_change
+        )
+        self.usm_chapter_dropdown.pack(side="left", padx=(0, 8))
+
+        self.usm_custom_chap_var = ctk.StringVar(value="")
+        self.usm_custom_chap_entry = ctk.CTkEntry(
+            chap_row,
+            textvariable=self.usm_custom_chap_var,
+            placeholder_text="พิมพ์คำค้นหา (เช่น Chap01, Act)...",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            width=220, height=32
+        )
+
         usm_btn_row = ctk.CTkFrame(usm_card, fg_color="transparent")
         usm_btn_row.pack(fill="x", padx=14, pady=(0, 12))
 
         btn_conv_all_usm = ctk.CTkButton(
             usm_btn_row,
-            text="⚡ Convert All Extracted .usm to .mp4 (แปลงทุกไฟล์ใน Output)",
+            text="⚡ Convert .usm to .mp4 (แปลงไฟล์ตามบทที่เลือก / ทั้งหมด)",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             fg_color="#e67e22", hover_color="#d35400", height=38, corner_radius=8,
             command=lambda: self._run_job(self._job_convert_all_usm)
@@ -1128,23 +1173,576 @@ class InfiniteLayguApp(ctk.CTk):
             self.game_root_var.set(d)
             self.cfg["game_root"] = d
             
-            # Check for StreamingAssets inside selected game
-            sa_candidate = os.path.join(d, "Ananta_Data", "StreamingAssets")
-            if not os.path.exists(sa_candidate):
-                for sub in os.listdir(d):
-                    if sub.endswith("_Data"):
-                        sa_test = os.path.join(d, sub, "StreamingAssets")
-                        if os.path.exists(sa_test):
-                            sa_candidate = sa_test
-                            break
-            if not os.path.exists(sa_candidate):
-                sa_candidate = d
+            # Check for StreamingAssets inside selected game (Universal Unity support)
+            sa_candidate = d
+            direct_sa = os.path.join(d, "StreamingAssets")
+            if os.path.exists(direct_sa):
+                sa_candidate = direct_sa
+            else:
+                try:
+                    for sub in os.listdir(d):
+                        if sub.endswith("_Data") and os.path.isdir(os.path.join(d, sub)):
+                            sa_test = os.path.join(d, sub, "StreamingAssets")
+                            if os.path.exists(sa_test):
+                                sa_candidate = sa_test
+                                break
+                except Exception:
+                    pass
 
             self.cfg["streaming_assets"] = sa_candidate
             save_config(self.cfg)
             self._check_environment()
             self.log(f"[OK] Target game directory switched to: {d}")
             messagebox.showinfo("Game Directory Updated", f"Target game directory set to:\n{d}\nStreamingAssets: {sa_candidate}")
+
+    # =========================================================================
+    # TAB 7: FILE WATCHER
+    # =========================================================================
+    def _build_watcher_tab(self):
+        p = self.tab_watch
+
+        # ---- Header Card ----
+        header_card = ctk.CTkFrame(p, corner_radius=10, fg_color="#242631")
+        header_card.pack(fill="x", padx=12, pady=(10, 6))
+
+        title_lbl = ctk.CTkLabel(
+            header_card,
+            text="👁️  File Watcher — จับไฟล์วิดีโอขณะเกมกำลังเล่น",
+            font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+        )
+        title_lbl.pack(anchor="w", padx=16, pady=(12, 2))
+
+        desc_lbl = ctk.CTkLabel(
+            header_card,
+            text="เปิดโปรแกรมทิ้งไว้ขณะเล่นเกม — ระบบจะ monitor โฟลเดอร์เกมและ copy ไฟล์ .usm / .mp4 ออกมาทันทีที่เกมโหลดมา ก่อนที่เกมจะลบทิ้ง",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color="#8c909e",
+            wraplength=700,
+            justify="left",
+        )
+        desc_lbl.pack(anchor="w", padx=16, pady=(0, 10))
+
+        # ---- Folder Picker ----
+        folder_card = ctk.CTkFrame(p, corner_radius=10, fg_color="#242631")
+        folder_card.pack(fill="x", padx=12, pady=6)
+
+        folder_title = ctk.CTkLabel(
+            folder_card,
+            text="📁  โฟลเดอร์เกมที่จะ Monitor",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+        )
+        folder_title.pack(anchor="w", padx=16, pady=(10, 4))
+
+        folder_row = ctk.CTkFrame(folder_card, fg_color="transparent")
+        folder_row.pack(fill="x", padx=16, pady=(0, 10))
+
+        folder_entry = ctk.CTkEntry(
+            folder_row,
+            textvariable=self.watcher_folder_var,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            height=34,
+            placeholder_text="เลือกโฟลเดอร์ติดตั้งเกม เช่น D:\\Games\\...",
+        )
+        folder_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+        browse_w_btn = ctk.CTkButton(
+            folder_row,
+            text="📂  Browse...",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color="#343746",
+            hover_color="#424659",
+            width=110,
+            height=34,
+            command=self._watcher_browse,
+        )
+        browse_w_btn.pack(side="right")
+
+        # ---- Output info ----
+        out_info = ctk.CTkLabel(
+            folder_card,
+            text="📤  ไฟล์ที่จับได้จะถูก copy ไปที่:  output/watched/",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color="#5dade2",
+            anchor="w",
+        )
+        out_info.pack(anchor="w", padx=16, pady=(0, 10))
+
+        # ---- File type filter row ----
+        filter_card = ctk.CTkFrame(p, corner_radius=10, fg_color="#242631")
+        filter_card.pack(fill="x", padx=12, pady=6)
+
+        filter_title = ctk.CTkLabel(
+            filter_card,
+            text="🎛️  ประเภทไฟล์ที่ต้องการจับ",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+        )
+        filter_title.pack(anchor="w", padx=16, pady=(10, 6))
+
+        filter_row = ctk.CTkFrame(filter_card, fg_color="transparent")
+        filter_row.pack(fill="x", padx=16, pady=(0, 10))
+
+        self.watch_usm_var = ctk.BooleanVar(value=True)
+        self.watch_mp4_var = ctk.BooleanVar(value=True)
+        self.watch_bk2_var = ctk.BooleanVar(value=False)
+        self.watch_min_size_var = ctk.StringVar(value="500")
+
+        ctk.CTkCheckBox(filter_row, text=".usm (CRI Cutscenes)", variable=self.watch_usm_var,
+                        font=ctk.CTkFont(family="Segoe UI", size=12)).pack(side="left", padx=(0, 20))
+        ctk.CTkCheckBox(filter_row, text=".mp4 (Pre-rendered)", variable=self.watch_mp4_var,
+                        font=ctk.CTkFont(family="Segoe UI", size=12)).pack(side="left", padx=(0, 20))
+        ctk.CTkCheckBox(filter_row, text=".bk2 (Bink Video)", variable=self.watch_bk2_var,
+                        font=ctk.CTkFont(family="Segoe UI", size=12)).pack(side="left", padx=(0, 30))
+
+        ctk.CTkLabel(filter_row, text="ขนาดไฟล์ขั้นต่ำ (KB):",
+                     font=ctk.CTkFont(family="Segoe UI", size=11), text_color="#8c909e").pack(side="left")
+        ctk.CTkEntry(filter_row, textvariable=self.watch_min_size_var, width=70, height=28,
+                     font=ctk.CTkFont(family="Segoe UI", size=11)).pack(side="left", padx=8)
+
+        # ---- Status & Control ----
+        ctrl_card = ctk.CTkFrame(p, corner_radius=10, fg_color="#242631")
+        ctrl_card.pack(fill="x", padx=12, pady=6)
+
+        ctrl_row = ctk.CTkFrame(ctrl_card, fg_color="transparent")
+        ctrl_row.pack(fill="x", padx=16, pady=12)
+
+        self.btn_watch_start = ctk.CTkButton(
+            ctrl_row,
+            text="▶️  เริ่ม Watching",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            fg_color="#27ae60",
+            hover_color="#219150",
+            height=40,
+            width=170,
+            command=self._watcher_start,
+        )
+        self.btn_watch_start.pack(side="left", padx=(0, 12))
+
+        self.btn_watch_stop = ctk.CTkButton(
+            ctrl_row,
+            text="⏹️  หยุด",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            fg_color="#7f8c8d",
+            hover_color="#95a5a6",
+            height=40,
+            width=120,
+            state="disabled",
+            command=self._watcher_stop,
+        )
+        self.btn_watch_stop.pack(side="left", padx=(0, 20))
+
+        status_box = ctk.CTkFrame(ctrl_row, fg_color="transparent")
+        status_box.pack(side="left", fill="x", expand=True)
+
+        self.watcher_status_lbl = ctk.CTkLabel(
+            status_box,
+            textvariable=self.watcher_status_var,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color="#f39c12",
+            anchor="w",
+        )
+        self.watcher_status_lbl.pack(anchor="w")
+
+        self.watcher_count_lbl = ctk.CTkLabel(
+            status_box,
+            textvariable=self.watcher_count_var,
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color="#5dade2",
+            anchor="w",
+        )
+        self.watcher_count_lbl.pack(anchor="w")
+
+        # ---- Webcache Repair Card ----
+        repair_card = ctk.CTkFrame(p, corner_radius=10, fg_color="#1e2a1e")
+        repair_card.pack(fill="x", padx=12, pady=6)
+
+        repair_title = ctk.CTkLabel(
+            repair_card,
+            text="🔧  Repair Webcache Videos — แก้ไฟล์ที่ดูได้แค่แปปเดียวแล้วขึ้น Unsupported Coding",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color="#2ecc71",
+        )
+        repair_title.pack(anchor="w", padx=16, pady=(10, 2))
+
+        repair_desc = ctk.CTkLabel(
+            repair_card,
+            text="ใช้ FFmpeg remux DASH fragment → progressive MP4  |  VP9/AV1 → H.264  |  รองรับไฟล์จาก output/watched/ หรือเลือกโฟลเดอร์เอง",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color="#7dcea0",
+            anchor="w",
+        )
+        repair_desc.pack(anchor="w", padx=16, pady=(0, 8))
+
+        repair_row = ctk.CTkFrame(repair_card, fg_color="transparent")
+        repair_row.pack(fill="x", padx=16, pady=(0, 10))
+
+        self.btn_repair_watched = ctk.CTkButton(
+            repair_row,
+            text="🔧  Repair ไฟล์ใน output/watched/",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color="#1a6b35",
+            hover_color="#145a2c",
+            height=36,
+            command=self._repair_watched_videos,
+        )
+        self.btn_repair_watched.pack(side="left", padx=(0, 10))
+
+        self.btn_repair_custom = ctk.CTkButton(
+            repair_row,
+            text="📂  เลือกโฟลเดอร์เอง...",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color="#343746",
+            hover_color="#424659",
+            height=36,
+            command=self._repair_custom_folder,
+        )
+        self.btn_repair_custom.pack(side="left", padx=(0, 10))
+
+        self.repair_transcode_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            repair_row,
+            text="แปลง VP9/AV1 → H.264 อัตโนมัติ",
+            variable=self.repair_transcode_var,
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+        ).pack(side="left", padx=(10, 0))
+
+        # ---- Watcher Log ----
+        log_card = ctk.CTkFrame(p, corner_radius=10, fg_color="#1a1b22")
+        log_card.pack(fill="both", expand=True, padx=12, pady=(6, 10))
+
+
+        log_header = ctk.CTkFrame(log_card, fg_color="transparent")
+        log_header.pack(fill="x", padx=12, pady=(8, 0))
+
+        ctk.CTkLabel(log_header, text="📋  Activity Log", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold")).pack(side="left")
+
+        clear_w_btn = ctk.CTkButton(
+            log_header, text="Clear",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            fg_color="#2c2e38", hover_color="#383a47",
+            width=60, height=24,
+            command=lambda: self.watcher_log.delete("1.0", "end"),
+        )
+        clear_w_btn.pack(side="right")
+
+        open_w_btn = ctk.CTkButton(
+            log_header, text="📂 Open Output",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            fg_color="#2b5c8f", hover_color="#1f4268",
+            width=110, height=24,
+            command=self._watcher_open_output,
+        )
+        open_w_btn.pack(side="right", padx=(0, 8))
+
+        self.watcher_log = ctk.CTkTextbox(
+            log_card,
+            font=ctk.CTkFont(family="Consolas", size=11),
+            fg_color="#0e0f13",
+            text_color="#e0e2ec",
+            corner_radius=8,
+        )
+        self.watcher_log.pack(fill="both", expand=True, padx=12, pady=(6, 12))
+
+    # ---- Watcher helpers ----
+    def _watcher_browse(self):
+        d = filedialog.askdirectory(title="เลือกโฟลเดอร์ติดตั้งเกม")
+        if d:
+            self.watcher_folder_var.set(d)
+
+    def _watcher_open_output(self):
+        out = os.path.join(self.output_dir_var.get(), "watched")
+        os.makedirs(out, exist_ok=True)
+        os.startfile(out)
+
+    def _watcher_log_msg(self, msg: str):
+        """Thread-safe log write to watcher log textbox."""
+        def _write():
+            ts = time.strftime("%H:%M:%S")
+            self.watcher_log.insert("end", f"[{ts}] {msg}\n")
+            self.watcher_log.see("end")
+        self.after(0, _write)
+
+    def _watcher_start(self):
+        watch_dir = self.watcher_folder_var.get().strip()
+        if not watch_dir:
+            watch_dir = self.game_root_var.get().strip()
+            if watch_dir:
+                self.watcher_folder_var.set(watch_dir)
+        if not watch_dir or not os.path.isdir(watch_dir):
+            messagebox.showwarning("File Watcher", "กรุณาเลือกโฟลเดอร์เกมก่อน")
+            return
+
+        self._watcher_running = True
+        self._watcher_watch_dir = watch_dir
+        self._watcher_seen = set()
+        self._watcher_captured = 0
+
+        self.btn_watch_start.configure(state="disabled")
+        self.btn_watch_stop.configure(state="normal")
+        self.watcher_status_var.set("🟢  กำลัง Watching...")
+        self.watcher_status_lbl.configure(text_color="#2ecc71")
+        self.watcher_count_var.set("จับได้ 0 ไฟล์")
+        self._watcher_log_msg(f"▶ เริ่ม monitoring: {watch_dir}")
+        self._watcher_log_msg(f"   ประเภทที่จับ: {self._watcher_extensions()}")
+
+        self._watcher_thread = threading.Thread(target=self._watcher_loop, daemon=True)
+        self._watcher_thread.start()
+
+    def _watcher_stop(self):
+        self._watcher_running = False
+        self.btn_watch_start.configure(state="normal")
+        self.btn_watch_stop.configure(state="disabled")
+        self.watcher_status_var.set("⏸️  หยุดแล้ว")
+        self.watcher_status_lbl.configure(text_color="#f39c12")
+        self._watcher_log_msg("⏹ หยุด Watching")
+
+    def _watcher_extensions(self) -> list:
+        exts = []
+        if self.watch_usm_var.get():
+            exts.append(".usm")
+        if self.watch_mp4_var.get():
+            exts.append(".mp4")
+        if self.watch_bk2_var.get():
+            exts.append(".bk2")
+        return exts if exts else [".usm"]
+
+    def _watcher_loop(self):
+        """Background thread: poll game directory every second for new media files."""
+        out_dir = os.path.join(self.output_dir_var.get(), "watched")
+        os.makedirs(out_dir, exist_ok=True)
+        watch_dir = self._watcher_watch_dir
+        captured = 0
+
+        try:
+            min_kb = int(self.watch_min_size_var.get()) * 1024
+        except Exception:
+            min_kb = 512 * 1024
+
+        exts = self._watcher_extensions()
+
+        # Seed seen set with existing files so we don't re-copy old files
+        for root, _, files in os.walk(watch_dir):
+            for f in files:
+                if any(f.lower().endswith(e) for e in exts):
+                    self._watcher_seen.add(os.path.join(root, f))
+
+        self._watcher_log_msg(f"   Indexed {len(self._watcher_seen)} existing files (will skip these)")
+
+        while self._watcher_running:
+            try:
+                for root, _, files in os.walk(watch_dir):
+                    if not self._watcher_running:
+                        break
+                    for fname in files:
+                        if not self._watcher_running:
+                            break
+                        if not any(fname.lower().endswith(e) for e in exts):
+                            continue
+                        full_path = os.path.join(root, fname)
+                        if full_path in self._watcher_seen:
+                            continue
+                        try:
+                            size = os.path.getsize(full_path)
+                        except Exception:
+                            continue
+                        if size < min_kb:
+                            continue
+
+                        # New file detected — wait briefly for write to finish
+                        time.sleep(0.3)
+                        try:
+                            new_size = os.path.getsize(full_path)
+                        except Exception:
+                            new_size = size
+                        if new_size < min_kb:
+                            self._watcher_seen.add(full_path)
+                            continue
+
+                        # Copy to output
+                        self._watcher_seen.add(full_path)
+                        dest = os.path.join(out_dir, fname)
+                        # Avoid overwrite collision
+                        if os.path.exists(dest):
+                            stem, ext2 = os.path.splitext(fname)
+                            dest = os.path.join(out_dir, f"{stem}_{int(time.time())}{ext2}")
+                        try:
+                            shutil.copy2(full_path, dest)
+                            captured += 1
+                            mb = round(size / 1048576, 1)
+                            self._watcher_log_msg(f"✅ จับได้: {fname}  ({mb} MB) → {os.path.basename(dest)}")
+                            self.after(0, lambda c=captured: self.watcher_count_var.set(f"จับได้ {c} ไฟล์"))
+                        except Exception as e:
+                            self._watcher_log_msg(f"⚠️ Copy ไม่ได้: {fname} — {e}")
+
+            except Exception as e:
+                self._watcher_log_msg(f"[ERROR] Watcher loop error: {e}")
+
+            time.sleep(1.0)  # Poll every 1 second
+
+    # ---- Webcache Repair methods ----
+    def _repair_watched_videos(self):
+        """Repair all videos in output/watched/ folder."""
+        watched_dir = os.path.join(self.output_dir_var.get(), "watched")
+        if not os.path.isdir(watched_dir):
+            messagebox.showwarning("Repair", "ไม่พบโฟลเดอร์ output/watched/\nลอง Watching ก่อนแล้วค่อย Repair ครับ")
+            return
+        self._run_repair_job(watched_dir)
+
+    def _repair_custom_folder(self):
+        """Repair videos in a user-selected folder."""
+        folder = filedialog.askdirectory(title="เลือกโฟลเดอร์ที่มีวิดีโอ Webcache ที่ต้องการซ่อม")
+        if folder:
+            self._run_repair_job(folder)
+
+    def _run_repair_job(self, source_dir: str):
+        transcode = self.repair_transcode_var.get()
+        def job(logger):
+            self._job_repair_videos(source_dir, logger, transcode=transcode)
+        self._run_job(job)
+
+    def _job_repair_videos(self, source_dir: str, logger, transcode: bool = True):
+        """
+        Repair broken webcache video files using FFmpeg.
+        Strategy:
+          1. Try fast remux (-c copy) → progressive MP4
+          2. If remux fails or output is tiny → transcode VP9/AV1 → H.264
+        """
+        ffmpeg = self.cfg.get("ffmpeg")
+        if not ffmpeg or not os.path.exists(ffmpeg):
+            logger.log("[ERROR] FFmpeg not configured. ไปที่ Dashboard → ตั้งค่า FFmpeg ก่อนครับ")
+            return
+
+        out_dir = os.path.join(source_dir, "repaired")
+        os.makedirs(out_dir, exist_ok=True)
+
+        # Collect candidate files
+        video_exts = {".mp4", ".webm", ".mkv", ".ts", ".m4s", ".m4v"}
+        candidates = []
+        for root, _, files in os.walk(source_dir):
+            if os.path.normpath(root) == os.path.normpath(out_dir):
+                continue  # skip output folder itself
+            for f in files:
+                ext = os.path.splitext(f)[1].lower()
+                if ext in video_exts:
+                    fp = os.path.join(root, f)
+                    if os.path.getsize(fp) > 50 * 1024:  # skip < 50 KB
+                        candidates.append(fp)
+
+        if not candidates:
+            logger.log(f"[*] ไม่พบไฟล์วิดีโอใน: {source_dir}")
+            return
+
+        logger.log(f"=== 🔧 WEBCACHE VIDEO REPAIR ({len(candidates)} ไฟล์) ===")
+        logger.log(f"    Source : {source_dir}")
+        logger.log(f"    Output : {out_dir}")
+        logger.log(f"    Mode   : {'remux + transcode fallback' if transcode else 'remux only'}\n")
+
+        fixed = 0
+        failed = 0
+
+        for idx, src in enumerate(candidates):
+            if logger.is_cancelled:
+                logger.log("[CANCEL] Repair stopped by user.")
+                break
+
+            fname = os.path.basename(src)
+            stem = os.path.splitext(fname)[0]
+            out_path = os.path.join(out_dir, f"{stem}_repaired.mp4")
+            logger.log(f"[{idx+1}/{len(candidates)}] {fname} ...", (idx + 1) / len(candidates))
+
+            # --- Step 1: Probe file ---
+            probe_cmd = [ffmpeg, "-v", "error", "-i", src, "-f", "null", "-"]
+            try:
+                probe = subprocess.run(probe_cmd, capture_output=True, timeout=15)
+                probe_ok = probe.returncode == 0
+            except Exception:
+                probe_ok = False
+
+            # --- Step 2: Try fast remux (-c copy) ---
+            remux_ok = False
+            remux_cmd = [
+                ffmpeg, "-y", "-fflags", "+genpts+igndts",
+                "-i", src,
+                "-c:v", "copy", "-c:a", "copy",
+                "-movflags", "+faststart",
+                out_path
+            ]
+            proc = None
+            try:
+                proc = subprocess.Popen(remux_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                logger.register_process(proc)
+                _, stderr_data = proc.communicate(timeout=60)
+                logger.unregister_process(proc)
+                if proc.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100 * 1024:
+                    remux_ok = True
+                    size_mb = round(os.path.getsize(out_path) / 1048576, 1)
+                    logger.log(f"  ✅ Remux สำเร็จ: {os.path.basename(out_path)} ({size_mb} MB)")
+                    fixed += 1
+                    continue
+            except subprocess.TimeoutExpired:
+                if proc:
+                    proc.kill()
+                    logger.unregister_process(proc)
+            except Exception:
+                if proc:
+                    try:
+                        logger.unregister_process(proc)
+                    except Exception:
+                        pass
+
+            if not transcode:
+                logger.log(f"  ⚠️ Remux ล้มเหลว (ข้ามเพราะไม่ได้เปิด transcode)")
+                failed += 1
+                continue
+
+            # --- Step 3: Transcode fallback (VP9/AV1 → H.264) ---
+            if os.path.exists(out_path):
+                os.remove(out_path)
+
+            logger.log(f"  🔄 Remux ล้มเหลว → กำลัง transcode เป็น H.264...")
+            transcode_cmd = [
+                ffmpeg, "-y", "-fflags", "+genpts+igndts",
+                "-i", src,
+                "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+                "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart",
+                out_path
+            ]
+            proc = None
+            try:
+                proc = subprocess.Popen(transcode_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                logger.register_process(proc)
+                _, stderr_data = proc.communicate(timeout=300)
+                logger.unregister_process(proc)
+                if proc.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100 * 1024:
+                    size_mb = round(os.path.getsize(out_path) / 1048576, 1)
+                    logger.log(f"  ✅ Transcode สำเร็จ: {os.path.basename(out_path)} ({size_mb} MB)")
+                    fixed += 1
+                else:
+                    err_snippet = stderr_data[-300:].decode("utf-8", errors="ignore").strip() if stderr_data else ""
+                    logger.log(f"  ❌ Transcode ล้มเหลว: {err_snippet[-120:]}")
+                    failed += 1
+            except subprocess.TimeoutExpired:
+                if proc:
+                    proc.kill()
+                    logger.unregister_process(proc)
+                logger.log(f"  ❌ Timeout ขณะ transcode")
+                failed += 1
+            except Exception as e:
+                if proc:
+                    try:
+                        logger.unregister_process(proc)
+                    except Exception:
+                        pass
+                logger.log(f"  ❌ Error: {e}")
+                failed += 1
+
+        logger.log(f"\n[DONE] Repair เสร็จ! ✅ {fixed} สำเร็จ  ❌ {failed} ล้มเหลว")
+        logger.log(f"       ไฟล์ที่ซ่อมแล้วอยู่ใน: {out_dir}")
+        if fixed > 0:
+            try:
+                os.startfile(out_dir)
+            except Exception:
+                pass
 
     def _check_environment(self):
         gr = self.cfg.get("game_root", "")
@@ -1220,7 +1818,7 @@ class InfiniteLayguApp(ctk.CTk):
 
         return {
             "generic": {"cnt": g_cnt, "sz": g_sz, "fmt": format_size(g_sz)},
-            "ananta": {"cnt": a_v_cnt, "sz": a_v_sz, "fmt": format_size(a_v_sz)},
+            "numpath": {"cnt": a_v_cnt, "sz": a_v_sz, "fmt": format_size(a_v_sz)},
             "audio": {"cnt": aud_cnt, "sz": aud_sz, "fmt": format_size(aud_sz)},
             "models": {"cnt": mod_cnt, "sz": mod_sz, "fmt": format_size(mod_sz)},
             "datamine": {"cnt": dat_cnt, "sz": dat_sz, "fmt": format_size(dat_sz)},
@@ -1228,7 +1826,7 @@ class InfiniteLayguApp(ctk.CTk):
         }
 
     def _execute_purge_generic(self, out_dir: str, gen_stats: dict):
-        """Purge only generic scanned videos (e.g. Star Rail or other games), keeping Ananta videos intact."""
+        """Purge only generic scanned videos from folder scans, keeping other extracted videos intact."""
         gen_dir = os.path.join(out_dir, "videos", "generic")
         self.log(f"[*] Deleting generic scanned videos in: {gen_dir} ...")
         if os.path.exists(gen_dir):
@@ -1251,10 +1849,10 @@ class InfiniteLayguApp(ctk.CTk):
 
         messagebox.showinfo(
             "Purge Complete / ลบไฟล์สำเร็จ",
-            f"✅ ลบไฟล์ Generic (Star Rail / เกมอื่นๆ) เรียบร้อยแล้ว!\n\n"
+            f"✅ ลบไฟล์จากการสแกนทั่วไป (Generic Scanned Videos) เรียบร้อยแล้ว!\n\n"
             f"คืนพื้นที่: {freed_str}\n"
             f"จำนวนไฟล์ที่ลบ: {cnt:,} รายการ\n\n"
-            f"🎬 ไฟล์คัตซีนเกม Ananta ทั้งหมดยังคงอยู่ครบถ้วน!"
+            f"🎬 ไฟล์คัตซีนและ asset อื่นๆ ใน output/ ยังคงอยู่ครบถ้วน!"
         )
 
     def _execute_purge_all(self, out_dir: str, tot_stats: dict):
@@ -1420,9 +2018,47 @@ class InfiniteLayguApp(ctk.CTk):
         if not folder:
             return
         def job(logger):
-            v = VideoExtractor(self.cfg.get("streaming_assets", folder), self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+            v = VideoExtractor(
+                self.cfg.get("streaming_assets", folder),
+                self.output_dir_var.get(),
+                ffmpeg_path=self.cfg.get("ffmpeg"),
+                vgmstream_path=self.cfg.get("vgmstream"),
+                logger=logger,
+                lazy_load_usm=True,
+                perf_logging=True,
+            )
             v.scan_generic_directory(folder)
         self._run_job(job)
+
+    def _on_usm_chapter_change(self, choice: str):
+        if "Custom" in choice or "กำหนดคำค้นหาเอง" in choice:
+            self.usm_custom_chap_entry.pack(side="left", padx=4)
+        else:
+            self.usm_custom_chap_entry.pack_forget()
+
+    def _get_selected_usm_chapter(self) -> Optional[str]:
+        val = getattr(self, "usm_chapter_var", None)
+        if not val:
+            return None
+        txt = val.get()
+        if "ทั้งหมด" in txt or "All" in txt:
+            return None
+        if "Chap00" in txt:
+            return "chap00"
+        if "Chap01" in txt:
+            return "chap01"
+        if "Chap02" in txt:
+            return "chap02"
+        if "Chap03" in txt:
+            return "chap03"
+        if "Chap04" in txt:
+            return "chap04"
+        if "Non-Chapter" in txt or "อื่นๆ" in txt:
+            return "other"
+        if "Custom" in txt or "กำหนดคำค้นหาเอง" in txt:
+            custom_val = self.usm_custom_chap_var.get().strip()
+            return custom_val if custom_val else None
+        return None
 
     def _get_selected_usm_lang(self) -> str:
         val = getattr(self, "usm_lang_var", None)
@@ -1441,9 +2077,18 @@ class InfiniteLayguApp(ctk.CTk):
 
     def _job_convert_all_usm(self, logger):
         target = self.cfg.get("streaming_assets") or self.game_root_var.get()
-        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+        v = VideoExtractor(
+            target,
+            self.output_dir_var.get(),
+            ffmpeg_path=self.cfg.get("ffmpeg"),
+            vgmstream_path=self.cfg.get("vgmstream"),
+            logger=logger,
+            lazy_load_usm=False,  # USM converter required immediately
+            perf_logging=True,
+        )
         pref = self._get_selected_usm_lang()
-        v.convert_all_usm(preferred_audio=pref)
+        chap = self._get_selected_usm_chapter()
+        v.convert_all_usm(preferred_audio=pref, chapter_filter=chap)
 
     def _select_and_convert_usm(self):
         files = filedialog.askopenfilenames(
@@ -1455,7 +2100,15 @@ class InfiniteLayguApp(ctk.CTk):
         pref = self._get_selected_usm_lang()
         def job(logger):
             target = self.cfg.get("streaming_assets") or self.game_root_var.get()
-            v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+            v = VideoExtractor(
+                target,
+                self.output_dir_var.get(),
+                ffmpeg_path=self.cfg.get("ffmpeg"),
+                vgmstream_path=self.cfg.get("vgmstream"),
+                logger=logger,
+                lazy_load_usm=False,  # USM converter required immediately
+                perf_logging=True,
+            )
             v.convert_all_usm(usm_files=list(files), preferred_audio=pref)
         self._run_job(job)
 
@@ -1471,7 +2124,15 @@ class InfiniteLayguApp(ctk.CTk):
     # Job implementations
     def _job_extract_videos(self, logger):
         target = self.cfg.get("streaming_assets") or self.game_root_var.get()
-        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+        v = VideoExtractor(
+            target,
+            self.output_dir_var.get(),
+            ffmpeg_path=self.cfg.get("ffmpeg"),
+            vgmstream_path=self.cfg.get("vgmstream"),
+            logger=logger,
+            lazy_load_usm=True,
+            perf_logging=True,
+        )
         numpath = os.path.join(target, "numPath")
         if os.path.exists(numpath):
             v.extract_all()
@@ -1482,7 +2143,15 @@ class InfiniteLayguApp(ctk.CTk):
 
     def _job_upscale_videos(self, logger):
         target = self.cfg.get("streaming_assets") or self.game_root_var.get()
-        v = VideoExtractor(target, self.output_dir_var.get(), ffmpeg_path=self.cfg.get("ffmpeg"), vgmstream_path=self.cfg.get("vgmstream"), logger=logger)
+        v = VideoExtractor(
+            target,
+            self.output_dir_var.get(),
+            ffmpeg_path=self.cfg.get("ffmpeg"),
+            vgmstream_path=self.cfg.get("vgmstream"),
+            logger=logger,
+            lazy_load_usm=True,
+            perf_logging=False,  # upscaling doesn't need perf logs
+        )
         vid_dir = os.path.join(self.output_dir_var.get(), "videos")
         login_v = os.path.join(vid_dir, "login", "v02_login_bg.mp4")
         if os.path.exists(login_v):

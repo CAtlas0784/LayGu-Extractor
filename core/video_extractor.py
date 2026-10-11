@@ -10,23 +10,55 @@ import os
 import sys
 import shutil
 import subprocess
+import time
 from typing import Optional, List, Dict, Tuple
 from .utils import ProgressLogger, format_size
 
 class VideoExtractor:
-    def __init__(self, streaming_assets: str, output_dir: str, ffmpeg_path: Optional[str] = None, vgmstream_path: Optional[str] = None, logger: Optional[ProgressLogger] = None):
+    def __init__(
+        self,
+        streaming_assets: str,
+        output_dir: str,
+        ffmpeg_path: Optional[str] = None,
+        vgmstream_path: Optional[str] = None,
+        logger: Optional[ProgressLogger] = None,
+        lazy_load_usm: bool = True,
+        perf_logging: bool = True,
+    ):
         self.streaming_assets = os.path.normpath(streaming_assets)
         self.output_dir = os.path.normpath(os.path.join(output_dir, "videos"))
         self.ffmpeg_path = ffmpeg_path if (ffmpeg_path and os.path.exists(ffmpeg_path)) else None
         self.vgmstream_path = vgmstream_path if (vgmstream_path and os.path.exists(vgmstream_path)) else None
         self.logger = logger or ProgressLogger()
-        self.usm_converter = None
+        self.lazy_load_usm = lazy_load_usm
+        self.perf_logging = perf_logging
+        self._usm_converter = None  # lazy-loaded on first use
+        if not lazy_load_usm:
+            self._init_usm_converter()
+
+    def _init_usm_converter(self):
+        """Initialize the USM Converter (called lazily or eagerly based on config)."""
+        if self._usm_converter is not None:
+            return
         if self.ffmpeg_path and self.vgmstream_path:
             try:
+                t0 = time.perf_counter()
                 from .usm_converter import UsmConverter
-                self.usm_converter = UsmConverter(self.ffmpeg_path, self.vgmstream_path, logger=self.logger)
+                self._usm_converter = UsmConverter(
+                    self.ffmpeg_path, self.vgmstream_path, logger=self.logger
+                )
+                elapsed = time.perf_counter() - t0
+                if self.perf_logging:
+                    self.logger.log(f"[PERF] USM Converter initialized in {elapsed:.3f}s")
             except Exception as e:
                 self.logger.log(f"[WARN] Could not initialize USM Converter: {e}")
+
+    @property
+    def usm_converter(self):
+        """Lazy-load USM converter on first access."""
+        if self._usm_converter is None:
+            self._init_usm_converter()
+        return self._usm_converter
 
     def _read_movie_path_list(self) -> List[str]:
         """Read the list of internal movie paths if available."""
@@ -75,13 +107,17 @@ class VideoExtractor:
             return []
 
         # Find all .data files
+        t_walk_start = time.perf_counter()
         data_files = []
         for root, _, files in os.walk(numpath_dir):
             for f in files:
                 if f.endswith(".data") and f != "746192410294089491.data":
                     data_files.append(os.path.join(root, f))
+        t_walk_elapsed = time.perf_counter() - t_walk_start
 
         self.logger.log(f"[*] Found {len(data_files)} candidates in numPath. Checking signatures...")
+        if self.perf_logging:
+            self.logger.log(f"[PERF] Directory walk took {t_walk_elapsed:.3f}s")
         extracted = []
         movie_paths = self._read_movie_path_list()
         
@@ -90,6 +126,9 @@ class VideoExtractor:
         os.makedirs(num_out, exist_ok=True)
 
         total = len(data_files)
+        t_extract_start = time.perf_counter()
+        last_perf_log = t_extract_start
+
         for idx, src in enumerate(data_files):
             if self.logger.is_cancelled:
                 self.logger.log("[CANCEL] Video extraction stopped by user.")
@@ -136,12 +175,20 @@ class VideoExtractor:
 
                 if (idx + 1) % 20 == 0 or (idx + 1) == total:
                     self.logger.log(f"  Extracted {len(extracted)} videos... ({idx+1}/{total})", (idx + 1) / total)
+                    if self.perf_logging:
+                        now = time.perf_counter()
+                        self.logger.log(f"  [PERF] +{now - last_perf_log:.2f}s this batch | total {now - t_extract_start:.2f}s elapsed")
+                        last_perf_log = now
 
             except Exception as e:
                 self.logger.log(f"[WARN] Error reading {src}: {e}")
 
+        t_extract_total = time.perf_counter() - t_extract_start
         self.logger.log(f"[OK] Successfully extracted {len(extracted)} videos from numPath into: {num_out}")
+        if self.perf_logging:
+            self.logger.log(f"[PERF] numPath extraction total: {t_extract_total:.2f}s for {len(data_files)} files")
         return extracted
+
 
     def extract_all(self) -> Dict[str, Any]:
         """Run all video extraction routines."""
@@ -231,6 +278,8 @@ class VideoExtractor:
 
         found_videos = []
         scanned_count = 0
+        t_scan_start = time.perf_counter()
+        last_perf_log_count = 0
 
         for root, _, files in os.walk(source_dir):
             if self.logger.is_cancelled:
@@ -271,8 +320,20 @@ class VideoExtractor:
                 except Exception:
                     pass
 
+                # Periodic performance log every 500 files
+                if self.perf_logging and scanned_count - last_perf_log_count >= 500:
+                    elapsed = time.perf_counter() - t_scan_start
+                    rate = scanned_count / elapsed if elapsed > 0 else 0
+                    self.logger.log(f"[PERF] Scanned {scanned_count} files in {elapsed:.1f}s ({rate:.0f} files/s)")
+                    last_perf_log_count = scanned_count
+
+        t_total = time.perf_counter() - t_scan_start
         self.logger.log(f"[DONE] Universal video scan complete! Scanned {scanned_count} files, extracted {len(found_videos)} videos into: {generic_out}")
+        if self.perf_logging:
+            rate = scanned_count / t_total if t_total > 0 else 0
+            self.logger.log(f"[PERF] Total scan time: {t_total:.2f}s | Average: {rate:.0f} files/s")
         return found_videos
+
 
     def convert_usm_file(self, usm_path: str, out_dir: Optional[str] = None, preferred_audio: str = "multi") -> Optional[str]:
         """Convert a single USM file into an MP4 with clear audio and proper decryption."""
@@ -282,8 +343,14 @@ class VideoExtractor:
         out_dir = out_dir or os.path.join(self.output_dir, "converted_usm")
         return self.usm_converter.convert_usm(usm_path, out_dir, preferred_audio=preferred_audio)
 
-    def convert_all_usm(self, usm_files: Optional[List[str]] = None, out_dir: Optional[str] = None, preferred_audio: str = "multi") -> List[str]:
-        """Convert all extracted USM files to MP4."""
+    def convert_all_usm(
+        self,
+        usm_files: Optional[List[str]] = None,
+        out_dir: Optional[str] = None,
+        preferred_audio: str = "multi",
+        chapter_filter: Optional[str] = None
+    ) -> List[str]:
+        """Convert all extracted USM files to MP4, optionally filtered by chapter or keyword."""
         if not self.usm_converter:
             self.logger.log("[ERROR] USM Converter is not ready (requires ffmpeg and vgmstream in settings).")
             return []
@@ -295,8 +362,35 @@ class VideoExtractor:
                     for f in files:
                         if f.lower().endswith(".usm"):
                             usm_files.append(os.path.join(root, f))
+            # Fallback: if no USMs found in output_dir, check source streaming_assets / game root
+            if not usm_files and self.streaming_assets and os.path.exists(self.streaming_assets):
+                for root, _, files in os.walk(self.streaming_assets):
+                    for f in files:
+                        if f.lower().endswith(".usm"):
+                            usm_files.append(os.path.join(root, f))
+
         if not usm_files:
             self.logger.log("[*] No .usm files found to convert.")
             return []
+
+        # Apply chapter / keyword filter
+        if chapter_filter and chapter_filter.lower() not in ("all", "ทั้งหมด", ""):
+            cf = chapter_filter.lower().strip()
+            filtered = []
+            for f in usm_files:
+                base = os.path.basename(f).lower()
+                if cf in ("other", "others", "อื่นๆ"):
+                    # Non-chapter cutscenes (doesn't match chap00..chap09)
+                    if not any(f"chap0{i}" in base or f"chap_{i}" in base for i in range(10)):
+                        filtered.append(f)
+                elif cf in base:
+                    filtered.append(f)
+            self.logger.log(f"[*] Chapter filter applied ('{chapter_filter}'): {len(filtered)}/{len(usm_files)} files matched.")
+            usm_files = filtered
+
+        if not usm_files:
+            self.logger.log(f"[*] No .usm files matched chapter filter '{chapter_filter}'.")
+            return []
+
         return self.usm_converter.convert_batch(usm_files, out_dir, preferred_audio=preferred_audio)
 

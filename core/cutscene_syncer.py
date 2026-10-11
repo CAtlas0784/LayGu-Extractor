@@ -233,6 +233,42 @@ class CutsceneCatalog:
                     linked_bank = f"ChineseBank00 / JapaneseBank00 ({char_info['name']} Voice & SFX)"
                     summary = f"Full cinematic ultimate skill presentation for {char_info['name']} ({char_info['role']}, {char_info['element']})."
 
+                # 2.5 Chapter Cutscenes (Honkai: Star Rail & Story Chapters)
+                elif "chap00" in stem.lower() or "chap_00" in stem.lower() or "prologue" in stem.lower():
+                    category = "🚀 Chapter 0: Prologue"
+                    title = f"Prologue Cutscene: {stem}"
+                    entity_tag = "Chapter 0 (Prologue)"
+                    linked_bank = "Native / Localized Streams"
+                    summary = "Prologue / Space Station story cinematic cutscene."
+
+                elif "chap01" in stem.lower() or "chap_01" in stem.lower():
+                    category = "❄️ Chapter 1: Jarilo-VI"
+                    title = f"Chapter 1 Cutscene: {stem}"
+                    entity_tag = "Chapter 1 (Jarilo-VI)"
+                    linked_bank = "Native / Localized Streams"
+                    summary = "Chapter 1 (Jarilo-VI / Belobog) story cinematic cutscene."
+
+                elif "chap02" in stem.lower() or "chap_02" in stem.lower():
+                    category = "🏮 Chapter 2: Xianzhou Luofu"
+                    title = f"Chapter 2 Cutscene: {stem}"
+                    entity_tag = "Chapter 2 (Luofu)"
+                    linked_bank = "Native / Localized Streams"
+                    summary = "Chapter 2 (Xianzhou Luofu) story cinematic cutscene."
+
+                elif "chap03" in stem.lower() or "chap_03" in stem.lower():
+                    category = "🎭 Chapter 3: Penacony"
+                    title = f"Chapter 3 Cutscene: {stem}"
+                    entity_tag = "Chapter 3 (Penacony)"
+                    linked_bank = "Native / Localized Streams"
+                    summary = "Chapter 3 (Penacony) story cinematic cutscene."
+
+                elif "chap04" in stem.lower() or "chap_04" in stem.lower():
+                    category = "🏛️ Chapter 4: Amphoreus"
+                    title = f"Chapter 4 Cutscene: {stem}"
+                    entity_tag = "Chapter 4 (Amphoreus)"
+                    linked_bank = "Native / Localized Streams"
+                    summary = "Chapter 4 (Amphoreus) story cinematic cutscene."
+
                 # 3. Story Cutscenes & Timeline
                 elif stem.startswith("TL_") or stem.startswith("Effect_TL_") or stem.startswith("SEYM_"):
                     category = "🎬 Cutscenes & Story"
