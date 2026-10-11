@@ -244,9 +244,20 @@ class UsmConverter:
         temp_dir = os.path.join(output_dir, f"_temp_{stem}")
         os.makedirs(temp_dir, exist_ok=True)
 
+        # Write companion .hcakey for VGMStream to natively decrypt CRI HCA audio
+        if has_key:
+            try:
+                with open(os.path.join(temp_dir, ".hcakey"), "wb") as f_hk:
+                    f_hk.write(struct.pack(">Q", key))
+            except Exception as e:
+                if self.debug:
+                    self.logger.log(f"[DEBUG] Could not write .hcakey: {e}")
+
         video_path = None
         video_codec = None
+        video_decrypted_cleanly = True
         audio_streams: Dict[int, str] = {}
+        audio_formats: Dict[int, str] = {}
         wav_streams: Dict[int, str] = {}
 
         try:
@@ -271,6 +282,7 @@ class UsmConverter:
                         payload = chunk[payload_offset : size - padding]
 
                         if payload_type == 0:  # Video Stream Packet
+                            is_first_video_packet = (video_writer is None)
                             if video_writer is None:
                                 if payload.startswith(b"DKIF") or b"VP90" in payload[:32]:
                                     video_codec = "ivf"
@@ -282,6 +294,14 @@ class UsmConverter:
 
                             if has_key:
                                 payload = decrypt_video_packet(payload, video_key)
+                                if is_first_video_packet and video_codec == "264" and len(payload) > 160:
+                                    if not (b"\x00\x00\x01" in payload[64:256] or b"\x00\x00\x00\x01" in payload[64:256]):
+                                        video_decrypted_cleanly = False
+                            else:
+                                if is_first_video_packet and video_codec == "264" and len(payload) > 160:
+                                    if not (b"\x00\x00\x01" in payload[64:256] or b"\x00\x00\x00\x01" in payload[64:256]):
+                                        video_decrypted_cleanly = False
+
                             video_writer.write(payload)
 
                     elif magic == b"@SFA":
@@ -293,12 +313,24 @@ class UsmConverter:
 
                         if payload_type == 0:  # Audio Stream Packet
                             if chan not in audio_writers:
-                                a_file = os.path.join(temp_dir, f"{stem}_track{chan}.adx")
+                                # Detect if stream is CRI HCA or CRI ADX
+                                if payload.startswith(b"HCA") or payload.startswith(b"\xc8\xc3\xc1") or payload.startswith(b"\xff\xff"):
+                                    fmt = "hca"
+                                elif payload.startswith(b"\x80\x00"):
+                                    fmt = "adx"
+                                else:
+                                    fmt = "adx"
+                                audio_formats[chan] = fmt
+                                a_file = os.path.join(temp_dir, f"{stem}_track{chan}.{fmt}")
                                 audio_streams[chan] = a_file
                                 audio_writers[chan] = open(a_file, "wb")
 
-                            if has_key:
+                            fmt = audio_formats.get(chan, "adx")
+                            # CRITICAL: Only ADX requires custom XOR decryption!
+                            # HCA stream packets must NEVER be XOR-mangled; VGMStream decodes HCA natively with .hcakey
+                            if fmt == "adx" and has_key:
                                 payload = decrypt_audio_packet(payload, audio_key)
+
                             audio_writers[chan].write(payload)
 
                 if video_writer:
@@ -310,21 +342,31 @@ class UsmConverter:
                 self.logger.log(f"[WARN] No video stream found in {stem}.usm")
                 return None
 
-            # Convert audio streams to WAV using vgmstream
+            # Convert audio streams to WAV using vgmstream (with FFmpeg fallback for ADX)
             if audio_streams and os.path.exists(self.vgmstream_path):
-                for chan, adx_path in audio_streams.items():
+                for chan, a_file in audio_streams.items():
                     self.logger.check_cancelled()
                     wav_path = os.path.join(temp_dir, f"{stem}_track{chan}.wav")
-                    cmd = [self.vgmstream_path, "-o", wav_path, adx_path]
+                    fmt = audio_formats.get(chan, "adx")
+
+                    cmd = [self.vgmstream_path, "-o", wav_path, a_file]
                     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     self.logger.register_process(proc)
                     proc.wait()
                     self.logger.unregister_process(proc)
 
+                    # Fallback to FFmpeg for ADX if vgmstream fails
+                    if not (os.path.exists(wav_path) and os.path.getsize(wav_path) > 0) and fmt == "adx" and os.path.exists(self.ffmpeg_path):
+                        cmd_ff = [self.ffmpeg_path, "-y", "-i", a_file, wav_path]
+                        proc_ff = subprocess.Popen(cmd_ff, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self.logger.register_process(proc_ff)
+                        proc_ff.wait()
+                        self.logger.unregister_process(proc_ff)
+
                     if os.path.exists(wav_path) and os.path.getsize(wav_path) > 0:
                         wav_streams[chan] = wav_path
                     else:
-                        self.logger.log(f"[WARN] Audio channel {chan} decoding failed.")
+                        self.logger.log(f"[WARN] Audio channel {chan} ({fmt.upper()}) decoding failed.")
 
             # Mux to final MP4 via FFmpeg
             self.logger.check_cancelled()
@@ -368,6 +410,8 @@ class UsmConverter:
             ffmpeg_cmd.extend(["-c:v", "copy"])
             if selected_chans:
                 ffmpeg_cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+            else:
+                self.logger.log(f"[WARN] No audio tracks available for {stem}.usm. Muxing video only.")
 
             ffmpeg_cmd.append(final_mp4)
 
@@ -377,8 +421,17 @@ class UsmConverter:
             proc.wait()
             self.logger.unregister_process(proc)
 
+            if not video_decrypted_cleanly:
+                if has_key:
+                    self.logger.log(f"[WARN] Video decryption key for {stem}.usm appears invalid/outdated (frames may be corrupted/blank).")
+                else:
+                    self.logger.log(f"[WARN] {stem}.usm video stream is encrypted, but no decryption key was found in database.")
+
             if os.path.exists(final_mp4) and os.path.getsize(final_mp4) > 0:
-                self.logger.log(f"[OK] USM Conversion Complete: {final_mp4} ({format_size(os.path.getsize(final_mp4))})")
+                if video_decrypted_cleanly:
+                    self.logger.log(f"[OK] USM Conversion Complete: {final_mp4} ({format_size(os.path.getsize(final_mp4))})")
+                else:
+                    self.logger.log(f"[WARN] USM Converted with video warnings (missing/outdated key): {final_mp4} ({format_size(os.path.getsize(final_mp4))})")
                 return final_mp4
             else:
                 self.logger.log(f"[ERROR] Failed to create {final_mp4}")
