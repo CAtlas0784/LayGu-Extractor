@@ -1,4 +1,4 @@
-# InfiniteLaygu Extractor (Universal Game Asset & Cutscene Suite)
+# InfiniteLaygu Extractor (Universal Game Asset & Cutscene Suite) maybe LOL
 
 > **InfiniteLaygu Extractor** (Universal Game Asset Suite) 🚀  
 > แอปพลิเคชันและชุดเครื่องมือสำหรับสกัด Asset, ทำ Data Mining, ถอดรหัสวิดีโอคัตซีน CRI Sofdec2 (.usm) และโปรแกรมเล่นคัตซีนพร้อมระบบรวมเสียงพากย์หลายภาษา **รองรับทุกเกม (Universal) ทั้งเกม Unity / Unreal / NetEase / HoYoverse หรือโฟลเดอร์ทั่วไปบนเครื่อง**
@@ -25,7 +25,7 @@
 
 ---
 
-### 2. 🔐 USM Cutscene Decryptor & Remuxer (CRI Sofdec2 Engine)
+### 2. 🔐 USM Cutscene Decryptor & Remuxer (CRI Sofdec2 Engine) SR
 - **บรรจุคีย์ถอดรหัสในตัว 896+ Keys**: รวบรวมและผสานฐานข้อมูลรหัสของ *Honkai: Star Rail* ครบทุกแพตช์ (ตั้งแต่ CBT v0.7 ถึง v4.5+) รองรับทั้งตัวละครหญิง (`_f`) และชาย (`_m`) รวมถึงเกมอื่นๆ ที่ใช้ CRI Sofdec2
 - **🗂️ ตัวกรองเลือกบท (Chapter Filter)**:
   - 🌐 **ทั้งหมด (All Chapters & Videos)** — แปลงไฟล์ `.usm` ทั้งหมดที่พบ
