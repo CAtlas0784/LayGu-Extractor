@@ -1,0 +1,450 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
+import { Clapperboard, Download, Eye, Loader2, RefreshCw, Search, Settings as SettingsIcon, Sparkles, X } from 'lucide-react';
+import {
+  api,
+  compareVersions,
+  on,
+  type ExportProgress,
+  type GameInfo,
+  type GameSlug,
+  type Item,
+  type LibraryEvent,
+  type Settings,
+  type ThumbEvent,
+} from '@/lib/api';
+import { I18nProvider, useT } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
+import { Grid } from '@/components/Grid';
+import { Player } from '@/components/Player';
+import { SettingsView } from '@/components/SettingsView';
+
+type Page = 'library' | 'settings';
+type Sort = 'newest' | 'name' | 'size';
+interface Toast {
+  id: number;
+  msg: string;
+  kind: 'ok' | 'bad' | 'info';
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  useEffect(() => {
+    api.getSettings().then(setSettings);
+  }, []);
+  if (!settings) return null;
+  return (
+    <I18nProvider lang={settings.language}>
+      <Shell settings={settings} setSettings={setSettings} />
+    </I18nProvider>
+  );
+}
+
+function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s: Settings) => void }) {
+  const t = useT();
+  const [page, setPage] = useState<Page>('library');
+  const [games, setGames] = useState<GameInfo[]>([]);
+  const [game, setGame] = useState<GameSlug>('hsr');
+  const [items, setItems] = useState<Item[]>([]);
+  const [scanning, setScanning] = useState(true);
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('all');
+  const [version, setVersion] = useState('all');
+  const [newOnly, setNewOnly] = useState(false);
+  const [sort, setSort] = useState<Sort>('newest');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [active, setActive] = useState<Item | null>(null);
+  const [exportState, setExportState] = useState<ExportProgress | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const lastClicked = useRef<string | null>(null);
+  const gameRef = useRef(game);
+  gameRef.current = game;
+
+  const toast = useCallback((msg: string, kind: Toast['kind'] = 'ok') => {
+    const id = Date.now() + Math.random();
+    setToasts((ts) => [...ts, { id, msg, kind }]);
+    setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== id)), 6000);
+  }, []);
+
+  const refreshGames = useCallback(() => api.listGames().then(setGames), []);
+  const refreshItems = useCallback(
+    (g: GameSlug) =>
+      api.listItems(g).then((its) => {
+        if (gameRef.current !== g) return;
+        setItems(its);
+        // the startup scan may finish before this view subscribed to its event
+        if (its.length) setScanning(false);
+      }),
+    [],
+  );
+
+  // pick the first installed game once games are known
+  useEffect(() => {
+    if (games.length && !games.find((g) => g.id === game)?.installed) {
+      const first = games.find((g) => g.installed);
+      if (first) setGame(first.id);
+    }
+  }, [games, game]);
+
+  useEffect(() => {
+    setItems([]);
+    setSelected(new Set());
+    setCategory('all');
+    setVersion('all');
+    refreshItems(game);
+  }, [game, refreshItems]);
+
+  // backend events: library diffs (startup/watcher/manual) and thumbnails
+  useEffect(() => {
+    const subs = [
+      on<LibraryEvent>('library-updated', (e) => {
+        refreshGames();
+        if (e.game === gameRef.current) refreshItems(e.game);
+        setScanning(false);
+        if (e.reason !== 'startup' && (e.new || e.changed)) {
+          const title = e.game === 'hsr' ? 'Star Rail' : 'Nexus Anima';
+          toast(`${title}: ${t.updateToast(e.new, e.changed, e.version)}`, 'info');
+        } else if (e.reason === 'startup' && e.version_changed && (e.new || e.changed)) {
+          toast(t.updateToast(e.new, e.changed, e.version), 'info');
+        }
+      }),
+      on<ThumbEvent>('thumb', (e) => {
+        if (e.game !== gameRef.current) return;
+        setItems((its) => {
+          const i = its.findIndex((x) => x.rel === e.rel);
+          if (i < 0) return its;
+          const next = its.slice();
+          next[i] = { ...its[i], thumb: e.path, thumb_failed: !e.path };
+          return next;
+        });
+      }),
+      on<ExportProgress>('export-progress', (p) => {
+        setExportState(p);
+        if (p.finished) {
+          toast(`${t.export}: ${p.ok}/${p.total} ${t.done}${p.failed.length ? ` · ${p.failed.length} ${t.failed}` : ''}`, p.failed.length ? 'bad' : 'ok');
+          setTimeout(() => setExportState(null), 1500);
+        }
+      }),
+    ];
+    refreshGames();
+    return () => subs.forEach((p) => p.then((u) => u()));
+  }, [refreshGames, refreshItems, toast, t]);
+
+  const current = games.find((g) => g.id === game);
+
+  const categories = useMemo(() => Array.from(new Set(items.map((i) => i.category))).sort(), [items]);
+  const versions = useMemo(
+    () =>
+      Array.from(new Set(items.map((i) => i.first_seen_version).filter((v): v is string => !!v))).sort((a, b) => compareVersions(b, a)),
+    [items],
+  );
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    let out = items.filter(
+      (i) =>
+        (category === 'all' || i.category === category) &&
+        (version === 'all' || i.first_seen_version === version) &&
+        (!newOnly || i.is_new) &&
+        (!q || i.stem.toLowerCase().includes(q) || i.name.toLowerCase().includes(q) || String(i.video_id ?? '').includes(q)),
+    );
+    out = out.slice();
+    if (sort === 'name') out.sort((a, b) => a.stem.localeCompare(b.stem));
+    else if (sort === 'size') out.sort((a, b) => b.size - a.size);
+    else
+      out.sort(
+        (a, b) =>
+          Number(b.is_new) - Number(a.is_new) ||
+          compareVersions(b.first_seen_version ?? '0', a.first_seen_version ?? '0') ||
+          a.stem.localeCompare(b.stem),
+      );
+    return out;
+  }, [items, query, category, version, newOnly, sort]);
+
+  const onVisible = useCallback((rels: string[]) => api.requestThumbs(gameRef.current, rels), []);
+
+  const onToggle = useCallback(
+    (item: Item, shift: boolean) => {
+      setSelected((sel) => {
+        const next = new Set(sel);
+        if (shift && lastClicked.current) {
+          const a = visible.findIndex((v) => v.rel === lastClicked.current);
+          const b = visible.findIndex((v) => v.rel === item.rel);
+          if (a >= 0 && b >= 0) {
+            for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(visible[i].rel);
+            return next;
+          }
+        }
+        if (next.has(item.rel)) next.delete(item.rel);
+        else next.add(item.rel);
+        lastClicked.current = item.rel;
+        return next;
+      });
+    },
+    [visible],
+  );
+
+  const rescan = async () => {
+    setScanning(true);
+    try {
+      await api.scan(game);
+    } catch (e) {
+      toast(String(e), 'bad');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const doExport = async (list: Item[]) => {
+    const dir = (await open({ directory: true, defaultPath: settings.export_dir ?? undefined })) as string | null;
+    if (!dir) return;
+    if (dir !== settings.export_dir) {
+      const next = { ...settings, export_dir: dir };
+      setSettings(next);
+      api.saveSettings(next);
+    }
+    try {
+      await api.exportItems(game, list.map((i) => i.rel), dir, 'mp4');
+    } catch (e) {
+      toast(String(e), 'bad');
+    }
+  };
+
+  const step = (d: number) => {
+    if (!active) return;
+    const i = visible.findIndex((v) => v.rel === active.rel);
+    const n = visible[(i + d + visible.length) % visible.length];
+    if (n) setActive(n);
+  };
+
+  return (
+    <div className="flex h-full">
+      {/* sidebar */}
+      <nav className="flex w-60 shrink-0 flex-col gap-1 bg-chrome px-3 py-4">
+        <div className="mb-6 flex items-baseline gap-2 px-2 pt-1" aria-label="Laygu Viewer">
+          <ViewfinderMark className="h-[11px] w-[15px] shrink-0 self-center text-accent" />
+          <span className="text-[17px] font-semibold leading-none tracking-[-0.02em] text-fg">laygu</span>
+          <span className="text-[17px] font-light leading-none tracking-[-0.02em] text-fg-3">viewer</span>
+        </div>
+        <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-fg-3">{t.games}</div>
+        {games.map((g) => (
+          <button
+            key={g.id}
+            disabled={!g.installed}
+            onClick={() => {
+              setGame(g.id);
+              setPage('library');
+            }}
+            className={cn(
+              'flex flex-col items-start rounded-lg px-3 py-2 text-left transition-colors',
+              page === 'library' && game === g.id ? 'bg-hover text-fg' : 'text-fg-2 hover:bg-hover/60 hover:text-fg',
+              !g.installed && 'cursor-not-allowed opacity-40',
+            )}
+          >
+            <span className="flex w-full items-center gap-2 text-sm">
+              {g.title.replace('Honkai: ', '')}
+              {g.new_count > 0 && (
+                <span className="ml-auto rounded-full bg-accent px-1.5 text-[10px] font-semibold text-black">{g.new_count}</span>
+              )}
+            </span>
+            <span className="text-[11px] text-fg-3">
+              {g.installed ? `v${g.version ?? '?'} · ${g.count} ${t.files}` : t.notInstalled}
+            </span>
+          </button>
+        ))}
+        <div className="mt-auto flex flex-col gap-1">
+          {settings.auto_watch && (
+            <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-fg-3">
+              <Eye size={13} className="text-ok" /> {t.watching}
+            </div>
+          )}
+          <button
+            onClick={() => setPage('settings')}
+            className={cn(
+              'flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors',
+              page === 'settings' ? 'bg-hover text-fg' : 'text-fg-2 hover:bg-hover/60 hover:text-fg',
+            )}
+          >
+            <SettingsIcon size={15} /> {t.settings}
+          </button>
+        </div>
+      </nav>
+
+      <main className="relative flex min-w-0 flex-1 flex-col">
+        {page === 'settings' ? (
+          <SettingsView
+            games={games}
+            settings={settings}
+            onSaved={(s) => {
+              setSettings(s);
+              refreshGames();
+            }}
+            toast={toast}
+          />
+        ) : (
+          <>
+            {/* toolbar */}
+            <header className="flex flex-col gap-3 px-5 pb-3 pt-4">
+              <div className="flex items-center gap-3">
+                <h1 className="text-xl font-semibold">{current?.title ?? t.library}</h1>
+                {current?.version && <span className="rounded-md bg-hover px-2 py-0.5 font-mono text-xs text-fg-2">v{current.version}</span>}
+                <span className="text-sm text-fg-3">
+                  {visible.length} / {items.length} {t.files}
+                </span>
+                <button
+                  onClick={rescan}
+                  disabled={scanning}
+                  className="ml-auto flex items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-xs text-fg-2 hover:text-fg disabled:opacity-60"
+                >
+                  {scanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  {scanning ? t.scanning : t.rescan}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-72">
+                  <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" />
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={t.search}
+                    className="h-9 w-full rounded-lg bg-white/5 pl-9 pr-8 text-sm outline-none placeholder:text-fg-3 focus:ring-1 focus:ring-accent/60"
+                  />
+                  {query && (
+                    <button onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-3 hover:text-fg">
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+                <button
+                  onClick={() => setNewOnly(!newOnly)}
+                  className={cn(
+                    'flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs transition-colors',
+                    newOnly ? 'bg-accent text-black' : 'bg-white/5 text-fg-2 hover:text-fg',
+                  )}
+                >
+                  <Sparkles size={13} /> {t.newOnly}
+                </button>
+                <Select value={category} onChange={setCategory} options={[['all', t.all], ...categories.map((c) => [c, c] as [string, string])]} />
+                <Select value={version} onChange={setVersion} options={[['all', t.allVersions], ...versions.map((v) => [v, `v${v}`] as [string, string])]} />
+                <Select
+                  value={sort}
+                  onChange={(v) => setSort(v as Sort)}
+                  options={[
+                    ['newest', t.sortNewest],
+                    ['name', t.sortName],
+                    ['size', t.sortSize],
+                  ]}
+                />
+                {selected.size > 0 && (
+                  <div className="ml-auto flex items-center gap-2">
+                    <span className="text-xs text-fg-2">
+                      {selected.size} {t.selected}
+                    </span>
+                    <button onClick={() => setSelected(new Set())} className="rounded-lg bg-hover px-3 py-1.5 text-xs text-fg-2 hover:text-fg">
+                      {t.clear}
+                    </button>
+                    <button
+                      onClick={() => doExport(items.filter((i) => selected.has(i.rel)))}
+                      className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-black"
+                    >
+                      <Download size={13} /> {t.exportSelected}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </header>
+
+            <div className="min-h-0 flex-1">
+              {visible.length === 0 && !scanning ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-fg-3">
+                  <Clapperboard size={36} />
+                  <div className="text-base text-fg-2">{t.emptyTitle}</div>
+                  <div className="text-sm">{t.emptyBody}</div>
+                </div>
+              ) : (
+                <Grid items={visible} selected={selected} activeRel={active?.rel ?? null} onOpen={setActive} onToggle={onToggle} onVisible={onVisible} />
+              )}
+            </div>
+          </>
+        )}
+
+        {exportState && (
+          <div className="absolute bottom-4 left-1/2 z-30 flex w-[420px] -translate-x-1/2 flex-col gap-2 rounded-xl bg-card p-4 shadow-2xl">
+            <div className="flex items-center gap-2 text-sm">
+              {!exportState.finished && <Loader2 size={14} className="animate-spin" />}
+              <span>
+                {t.exporting} {exportState.done}/{exportState.total}
+              </span>
+              {!exportState.finished && (
+                <button onClick={() => api.cancelJob(exportState.job)} className="ml-auto text-xs text-fg-3 hover:text-bad">
+                  {t.cancel}
+                </button>
+              )}
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+              <div className="h-full bg-accent transition-[width]" style={{ width: `${(exportState.done / Math.max(1, exportState.total)) * 100}%` }} />
+            </div>
+            {exportState.current && <div className="truncate font-mono text-[11px] text-fg-3">{exportState.current}</div>}
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute right-4 top-4 z-50 flex w-96 flex-col gap-2">
+          {toasts.map((x) => (
+            <div
+              key={x.id}
+              className={cn(
+                'pointer-events-auto rounded-xl px-4 py-3 text-sm shadow-xl',
+                x.kind === 'bad' ? 'bg-bad/90 text-white' : x.kind === 'info' ? 'bg-accent text-black' : 'bg-card text-fg',
+              )}
+            >
+              {x.msg}
+            </div>
+          ))}
+        </div>
+      </main>
+
+      {active && (
+        <Player
+          game={game}
+          item={active}
+          preferredChannel={settings.preferred_audio[game] ?? null}
+          onPreferChannel={(ch) => {
+            const next = { ...settings, preferred_audio: { ...settings.preferred_audio, [game]: ch } };
+            setSettings(next);
+            api.saveSettings(next);
+          }}
+          onClose={() => setActive(null)}
+          onExport={doExport}
+          onPrev={() => step(-1)}
+          onNext={() => step(1)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Viewfinder corners framing a 16:9 shot — same mark as the app icon. */
+function ViewfinderMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 30 22" className={className} fill="currentColor" aria-hidden="true">
+      <path d="M0 0h8v3H3v5H0zM22 0h8v8h-3V3h-5zM0 14h3v5h5v3H0zM27 14h3v8h-8v-3h5z" />
+      <rect x="10" y="8" width="10" height="6" />
+    </svg>
+  );
+}
+
+function Select({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: [string, string][] }) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="h-9 rounded-lg bg-white/5 px-3 text-xs text-fg-2 outline-none focus:ring-1 focus:ring-accent/60 [&>option]:bg-card"
+    >
+      {options.map(([v, l]) => (
+        <option key={v} value={v}>
+          {l}
+        </option>
+      ))}
+    </select>
+  );
+}
