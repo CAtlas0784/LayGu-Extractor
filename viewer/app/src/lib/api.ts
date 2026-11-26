@@ -130,10 +130,16 @@ export const api = {
   refreshKeys: () => invoke<KeyInfo>('refresh_keys'),
   reveal: (path: string) => invoke<void>('reveal', { path }),
   clearCache: (what: 'thumbs' | 'cache') => invoke<void>('clear_cache', { what }),
+  log: (msg: string) => invoke<void>('ui_log', { msg }).catch(() => {}),
 };
 
+/**
+ * URL for a file in the app data folder, served by the Rust `media://`
+ * protocol (Range-capable; only paths inside the data folder resolve).
+ * WebView2 exposes custom schemes as http://<scheme>.localhost/.
+ */
 export const fileUrl = (p: string, bust?: number | string) =>
-  convertFileSrc(p) + (bust !== undefined ? `?v=${bust}` : '');
+  `${convertFileSrc('', 'media')}${encodeURIComponent(p)}` + (bust !== undefined ? `?v=${bust}` : '');
 
 export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(event, (e) => cb(e.payload));

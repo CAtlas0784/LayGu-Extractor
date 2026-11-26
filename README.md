@@ -4,6 +4,19 @@
 >
 > เขียนใหม่ทั้งหมดด้วย **Rust + Tauri** (เดิมเป็น Python/Tkinter ที่เลื่อนแล้วกระตุก) — กริดแบบ virtualized เลื่อนลื่นแม้มีหลายพันไฟล์
 
+![คลังคัตซีน Honkai: Star Rail](docs/screenshots/library-hsr.jpg)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/player.jpg" alt="เล่นคัตซีนพร้อมสลับเสียงพากย์ 4 ภาษา" /></td>
+    <td width="50%"><img src="docs/screenshots/library-nexus-anima.jpg" alt="คลังคัตซีน Honkai: Nexus Anima" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>ตัวเล่นในแอป — สลับภาษาเสียงได้, แสดง VideoID และที่มาของคีย์</sub></td>
+    <td align="center"><sub>Honkai: Nexus Anima — 51 คัตซีน (ชื่อไฟล์เป็น hash)</sub></td>
+  </tr>
+</table>
+
 | เกม | สถานะ | หมายเหตุ |
 |---|---|---|
 | **Honkai: Star Rail** | ✅ รองรับเต็ม | 1,236 ไฟล์ (v4.7) — legacy mask, VideoAES (AES-128-CTR), เสียง HCA/ADX 4 ภาษา |

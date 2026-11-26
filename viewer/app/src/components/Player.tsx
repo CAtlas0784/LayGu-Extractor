@@ -66,7 +66,12 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
 
   return (
     <div className="fixed inset-0 z-40 flex bg-black/80 backdrop-blur-sm" onClick={onClose}>
-      <div className="m-auto flex max-h-[94vh] w-[min(1500px,94vw)] flex-col overflow-hidden rounded-2xl bg-chrome shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="m-auto flex max-h-[94vh] flex-col overflow-hidden rounded-2xl bg-chrome shadow-2xl"
+        // as wide as a 16:9 video that fits the viewport height, plus the 288px sidebar
+        style={{ width: 'min(94vw, calc((94vh - 64px) * 16 / 9 + 288px))' }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center gap-3 px-5 py-3">
           <button onClick={onPrev} className="rounded-lg p-1.5 text-fg-2 hover:bg-hover hover:text-fg" aria-label="previous">
             <ChevronLeft size={18} />

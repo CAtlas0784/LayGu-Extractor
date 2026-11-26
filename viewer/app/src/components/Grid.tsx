@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check, KeyRound, Lock, Sparkles, RefreshCw, Volume2 } from 'lucide-react';
-import { fileUrl, type Item } from '@/lib/api';
+import { api, fileUrl, type Item } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -141,6 +141,7 @@ const Card = memo(function Card({ item, width, selected, active, anySelected, on
             decoding="async"
             data-loaded={loaded}
             onLoad={() => setLoaded(true)}
+            onError={(e) => api.log(`thumbnail failed to load: ${(e.currentTarget as HTMLImageElement).src}`)}
             className="thumb-img h-full w-full object-cover"
           />
         ) : item.thumb_failed ? (

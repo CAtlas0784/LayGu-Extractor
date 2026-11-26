@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod media_protocol;
 mod state;
 mod workers;
 
@@ -352,6 +353,14 @@ fn reveal(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn ui_log(st: St, msg: String) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(st.data_dir.join("ui.log")) {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
+#[tauri::command]
 fn clear_cache(st: St, what: String) -> Result<(), String> {
     let dir = match what.as_str() {
         "thumbs" => st.data_dir.join("thumbs"),
@@ -366,7 +375,19 @@ fn clear_cache(st: St, what: String) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
+        // a second launch focuses the running window instead of starting a
+        // competing instance that would write the same library files
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
+            let root = ctx.app_handle().state::<Arc<AppState>>().data_dir.clone();
+            std::thread::spawn(move || responder.respond(media_protocol::handle(&root, req)));
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let st = AppState::new(data_dir);
@@ -400,6 +421,7 @@ fn main() {
             import_keys,
             refresh_keys,
             reveal,
+            ui_log,
             clear_cache
         ])
         .run(tauri::generate_context!())

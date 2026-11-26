@@ -67,7 +67,16 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
   }, []);
 
   const refreshGames = useCallback(() => api.listGames().then(setGames), []);
-  const refreshItems = useCallback((g: GameSlug) => api.listItems(g).then((its) => gameRef.current === g && setItems(its)), []);
+  const refreshItems = useCallback(
+    (g: GameSlug) =>
+      api.listItems(g).then((its) => {
+        if (gameRef.current !== g) return;
+        setItems(its);
+        // the startup scan may finish before this view subscribed to its event
+        if (its.length) setScanning(false);
+      }),
+    [],
+  );
 
   // pick the first installed game once games are known
   useEffect(() => {
@@ -212,14 +221,10 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
     <div className="flex h-full">
       {/* sidebar */}
       <nav className="flex w-60 shrink-0 flex-col gap-1 bg-chrome px-3 py-4">
-        <div className="mb-5 flex items-center gap-2.5 px-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-black">
-            <Clapperboard size={17} />
-          </div>
-          <div>
-            <div className="text-sm font-semibold leading-tight">Laygu Viewer</div>
-            <div className="text-[11px] text-fg-3">Honkai cutscenes</div>
-          </div>
+        <div className="mb-6 flex items-baseline gap-2 px-2 pt-1" aria-label="Laygu Viewer">
+          <ViewfinderMark className="h-[11px] w-[15px] shrink-0 self-center text-accent" />
+          <span className="text-[17px] font-semibold leading-none tracking-[-0.02em] text-fg">laygu</span>
+          <span className="text-[17px] font-light leading-none tracking-[-0.02em] text-fg-3">viewer</span>
         </div>
         <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-fg-3">{t.games}</div>
         {games.map((g) => (
@@ -415,6 +420,16 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
         />
       )}
     </div>
+  );
+}
+
+/** Viewfinder corners framing a 16:9 shot — same mark as the app icon. */
+function ViewfinderMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 30 22" className={className} fill="currentColor" aria-hidden="true">
+      <path d="M0 0h8v3H3v5H0zM22 0h8v8h-3V3h-5zM0 14h3v5h5v3H0zM27 14h3v8h-8v-3h5z" />
+      <rect x="10" y="8" width="10" height="6" />
+    </svg>
   );
 }
 

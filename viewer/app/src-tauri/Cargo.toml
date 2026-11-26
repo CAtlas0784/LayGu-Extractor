@@ -12,10 +12,11 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 usm-core = { path = "../../crates/usm-core" }
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 notify = "8"
 parking_lot = "0.12"
 sha1 = "0.10"
 hex = "0.4"
 ureq = "2"
+tauri-plugin-single-instance = "2"
