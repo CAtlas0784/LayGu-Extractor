@@ -62,6 +62,21 @@ const TH = {
   sortNewest: 'ใหม่สุดก่อน',
   sortName: 'ชื่อ A–Z',
   sortSize: 'ใหญ่สุดก่อน',
+  selectMode: 'เลือกหลายรายการ',
+  selectAll: 'เลือกทั้งหมดที่แสดง',
+  selectNew: 'เลือกเฉพาะใหม่',
+  exportTitle: 'ส่งออกคัตซีน',
+  exportCount: 'รายการ',
+  exportTo: 'บันทึกไปที่',
+  chooseFolder: 'เลือกโฟลเดอร์…',
+  noFolder: 'ยังไม่ได้เลือกโฟลเดอร์',
+  format: 'รูปแบบไฟล์',
+  skipExisting: 'ข้ามไฟล์ที่มีอยู่แล้วในโฟลเดอร์',
+  skipExistingHint: 'ปิดไว้ = เขียนทับไฟล์ชื่อเดียวกัน',
+  startExport: 'เริ่มส่งออก',
+  skipped: 'ข้าม',
+  openFolder: 'เปิดโฟลเดอร์',
+  selectHint: 'คลิกการ์ดเพื่อเลือก · Shift-คลิกเพื่อเลือกเป็นช่วง',
 };
 
 const EN: typeof TH = {
@@ -125,6 +140,21 @@ const EN: typeof TH = {
   sortNewest: 'Newest first',
   sortName: 'Name A–Z',
   sortSize: 'Largest first',
+  selectMode: 'Select',
+  selectAll: 'Select all shown',
+  selectNew: 'Select new only',
+  exportTitle: 'Export cutscenes',
+  exportCount: 'items',
+  exportTo: 'Save to',
+  chooseFolder: 'Choose folder…',
+  noFolder: 'No folder chosen',
+  format: 'Format',
+  skipExisting: 'Skip files already in the folder',
+  skipExistingHint: 'Off = overwrite files with the same name',
+  startExport: 'Export',
+  skipped: 'skipped',
+  openFolder: 'Open folder',
+  selectHint: 'Click cards to select · Shift-click for a range',
 };
 
 export type Dict = typeof TH;

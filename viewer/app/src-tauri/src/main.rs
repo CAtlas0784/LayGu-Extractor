@@ -155,12 +155,15 @@ struct ExportProgress {
     total: usize,
     current: String,
     ok: usize,
+    /// Already present in the destination and left untouched.
+    skipped: usize,
     failed: Vec<String>,
     finished: bool,
+    out_dir: String,
 }
 
 #[tauri::command]
-fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String) -> Result<String, String> {
+fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String, skip_existing: bool) -> Result<String, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
     let (job, flag) = st.new_job();
@@ -172,23 +175,29 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
         let cancel = flag_fn(&flag);
-        let mut p = ExportProgress { job: job.clone(), done: 0, total: rels.len(), current: String::new(), ok: 0, failed: vec![], finished: false };
+        let mut p = ExportProgress { job: job.clone(), done: 0, total: rels.len(), current: String::new(), ok: 0, skipped: 0, failed: vec![], finished: false, out_dir: out_dir.clone() };
         for rel in &rels {
             if cancel() {
                 break;
             }
             p.current = rel.clone();
             let _ = app.emit("export-progress", p.clone());
-            let r = (|| -> anyhow::Result<()> {
+            // Files go straight into the folder the user picked (no hidden
+            // per-game subfolder), named by the game's own file stem.
+            let r = (|| -> anyhow::Result<bool> {
                 let f = st.find_file(id, rel).ok_or_else(|| anyhow::anyhow!("not in library"))?;
+                let out = Path::new(&out_dir).join(format!("{}.{ext}", f.stem));
+                if skip_existing && out.is_file() {
+                    return Ok(false);
+                }
                 let keys = st.keys.read().clone();
                 let plan = media::plan(&f.path, &f.stem, &keys, &tools)?;
-                let out = Path::new(&out_dir).join(id.slug()).join(format!("{}.{ext}", f.stem));
                 media::render(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &cancel)?;
-                Ok(())
+                Ok(true)
             })();
             match r {
-                Ok(()) => p.ok += 1,
+                Ok(true) => p.ok += 1,
+                Ok(false) => p.skipped += 1,
                 Err(e) => p.failed.push(format!("{rel}: {e}")),
             }
             p.done += 1;

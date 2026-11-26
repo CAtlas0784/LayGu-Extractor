@@ -64,6 +64,8 @@ export interface Settings {
   preferred_audio: Record<string, number>;
   language: 'th' | 'en';
   export_dir: string | null;
+  export_format: 'mp4' | 'mkv';
+  export_skip_existing: boolean;
   auto_watch: boolean;
   prefetch_thumbs: boolean;
   cache_limit_gb: number;
@@ -108,8 +110,10 @@ export interface ExportProgress {
   total: number;
   current: string;
   ok: number;
+  skipped: number;
   failed: string[];
   finished: boolean;
+  out_dir: string;
 }
 
 export const api = {
@@ -119,8 +123,8 @@ export const api = {
   requestThumbs: (game: GameSlug, rels: string[]) => invoke<void>('request_thumbs', { game, rels }),
   preparePlay: (game: GameSlug, rel: string, channel: number | null) =>
     invoke<PlayInfo>('prepare_play', { game, rel, channel }),
-  exportItems: (game: GameSlug, rels: string[], outDir: string, format: 'mp4' | 'mkv') =>
-    invoke<string>('export_items', { game, rels, outDir, format }),
+  exportItems: (game: GameSlug, rels: string[], outDir: string, format: 'mp4' | 'mkv', skipExisting: boolean) =>
+    invoke<string>('export_items', { game, rels, outDir, format, skipExisting }),
   cancelJob: (job: string) => invoke<void>('cancel_job', { job }),
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
