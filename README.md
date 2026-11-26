@@ -1,165 +1,85 @@
-# InfiniteLaygu Extractor (Universal Game Asset & Cutscene Suite) maybe LOL
+# LayGu Viewer — Honkai Cutscene Viewer
 
-> **InfiniteLaygu Extractor** (Universal Game Asset Suite) 🚀  
-> แอปพลิเคชันและชุดเครื่องมือสำหรับสกัด Asset, ทำ Data Mining, ถอดรหัสวิดีโอคัตซีน CRI Sofdec2 (.usm) และโปรแกรมเล่นคัตซีนพร้อมระบบรวมเสียงพากย์หลายภาษา **รองรับทุกเกม (Universal) ทั้งเกม Unity / Unreal / NetEase / HoYoverse หรือโฟลเดอร์ทั่วไปบนเครื่อง**
+> แอปเปิดดูคัตซีน (CRI USM) ของเกมตระกูล **Honkai** แบบอัตโนมัติ — เปิดแอปแล้วเจอคัตซีนทั้งหมดพร้อมภาพตัวอย่าง กดดูได้ทันทีพร้อมเสียงพากย์ทุกภาษา และเมื่อเกมอัปเดต แอปจะสแกนใหม่เองแล้วติดป้าย **ใหม่ / อัปเดต** ให้คัตซีนของแพตช์นั้น
+>
+> เขียนใหม่ทั้งหมดด้วย **Rust + Tauri** (เดิมเป็น Python/Tkinter ที่เลื่อนแล้วกระตุก) — กริดแบบ virtualized เลื่อนลื่นแม้มีหลายพันไฟล์
 
----
-
-<div align="center">
-  <img src="assets/showcase.png" alt="InfiniteLaygu Extractor UI Showcase" width="100%" />
-  <p><i> In-App Cutscene Player & Multilingual Audio Inspector</i></p>
-</div>
-
----
-
-## 🌟 ฟีเจอร์หลัก (Key Features)
-
-### 1. 🌐 Universal Multi-Game Support (ใช้งานได้กับทุกเกม (มั้ง))
-- **เปลี่ยนโฟลเดอร์เกมเป้าหมายได้อย่างอิสระ**: มีปุ่ม `🎮 Change Game...` ชี้ไปยังโฟลเดอร์ติดตั้งเกมใดก็ได้ในเครื่อง พร้อมตรวจหาโฟลเดอร์ `StreamingAssets` ของ Unity อัตโนมัติ
-- **Universal Video Scanner**: สแกนค้นหาวิดีโอที่ฝังอยู่ในไฟล์ข้อมูลของเกมใดๆ (ตรวจจับ MP4, CRI USM, WebM, MKV, Bink BK2, AVI จาก Magic Bytes โดยตรง)
-- **Universal Audio Scanner**: สแกนค้นหา Wwise SoundBanks (`.pck`, `.bnk`) หรือเสียง RIFF ในโฟลเดอร์เกมใดๆ และแปลงเป็น `.wav` ผ่าน `vgmstream`
-- **Import Video จากภายนอก**: มีปุ่ม `📁 Import Video...` ให้ดึงวิดีโอจากที่ใดก็ได้ในเครื่องเข้ามาตรวจสอบสเปก และจับคู่เสียงได้ทันที
-- **Pair Custom Audio**: มีปุ่ม `🎵 Custom Audio...` ให้เลือกไฟล์เสียงเพลง/เสียงพูดใดๆ มาซิงค์เข้ากับวิดีโอได้อิสระ
-- **⏹️ Instant Stop / Cancel Extraction**: ปุ่มหยุดการทำงานสีแดงสดในแถบสถานะล่างและทุกแท็บ สั่ง Kill โปรเซสภายนอกทันทีและหยุดการสกัดแบบ Real-time
-- **🗑️ Safe One-Click Purge**: ปุ่มล้างและลบสิ่งที่สกัดมาเพื่อคืนพื้นที่ฮาร์ดดิสก์ พร้อมระบบแยกหมวดหมู่ลบเฉพาะไฟล์ Generic Scanned หรือลบทั้งหมด ปลอดภัย 100% ไม่แตะต้องซอร์สโค้ดของโปรแกรม
+| เกม | สถานะ | หมายเหตุ |
+|---|---|---|
+| **Honkai: Star Rail** | ✅ รองรับเต็ม | 1,236 ไฟล์ (v4.7) — legacy mask, VideoAES (AES-128-CTR), เสียง HCA/ADX 4 ภาษา |
+| **Honkai: Nexus Anima** | ✅ รองรับ | 51 ไฟล์ (v0.75) — VP9 + ADX 4 แทร็ก, ไม่เข้ารหัส, ชื่อไฟล์เป็น hash |
 
 ---
 
-### 2. 🔐 USM Cutscene Decryptor & Remuxer (CRI Sofdec2 Engine) SR
-- **บรรจุคีย์ถอดรหัสในตัว 896+ Keys**: รวบรวมและผสานฐานข้อมูลรหัสของ *Honkai: Star Rail* ครบทุกแพตช์ (ตั้งแต่ CBT v0.7 ถึง v4.5+) รองรับทั้งตัวละครหญิง (`_f`) และชาย (`_m`) รวมถึงเกมอื่นๆ ที่ใช้ CRI Sofdec2
-- **🗂️ ตัวกรองเลือกบท (Chapter Filter)**:
-  - 🌐 **ทั้งหมด (All Chapters & Videos)** — แปลงไฟล์ `.usm` ทั้งหมดที่พบ
-  - 🚀 **บทนำ / Chapter 0 (Chap00)** — Herta Space Station
-  - ❄️ **บทที่ 1 / Chapter 1 (Chap01)** — Jarilo-VI Belobog
-  - 🏮 **บทที่ 2 / Chapter 2 (Chap02)** — Xianzhou Luofu
-  - 🎭 **บทที่ 3 / Chapter 3 (Chap03)** — Penacony
-  - 🏛️ **บทที่ 4 / Chapter 4 (Chap04)** — Amphoreus
-  - 🔍 **วิดีโออื่นๆ ที่ไม่ใช่บทหลัก (Non-Chapter / Others)**
-  - ✏️ **กำหนดคำค้นหาเอง (Custom Keyword Filter)** — พิมพ์ค้นหาตาม Act หรือชื่อเฉพาะได้อิสระ
-- **แก้ปัญหาเสียงซ่า/เสียงดิจิทัลรบกวน 100%**: ด้วยระบบถอดรหัส CRI ADX / HCA Audio Key Masking แบบสมบูรณ์ แปลงเป็นสัญญาณเสียง 48,000 Hz Stereo คมชัดระดับสตูดิโอ ไร้เสียง Noise รบกวน
-- **Multi-Track Audio Muxing**: เลือกรวมเสียงพากย์ 4 ภาษา (🇨🇳 จีน, 🇺🇸 อังกฤษ, 🇯🇵 ญี่ปุ่น, 🇰🇷 เกาหลี) ลงในไฟล์ MP4 เดียวกัน โดยสามารถกดสลับแทร็กภาษาใน Player (เช่น VLC, MPC-HC, Windows Media Player) ได้ทันที หรือเลือกแปลงเฉพาะภาษาที่ต้องการ
-- **Lossless Stream Copying**: ถอดรหัสและ Pack กลับเป็น MP4 ด้วย FFmpeg ในเวลาเพียงไม่กี่วินาทีโดยไม่ต้อง Encode วิดีโอใหม่ (รักษาความคมชัด 2K/4K เดิมไว้ 100%)
-- **ฝังอัลกอริทึม Hash ในตัว (`compute_hsr_key`)**: คำนวณคีย์ 64-bit Rolling Hash ตามสูตรมาตรฐานสำหรับวิดีโอในแพตช์อนาคตได้ทันที
+## ✨ ฟีเจอร์
 
----
+- **ตรวจหาเกมอัตโนมัติ** — หา `StarRail.exe` / `NexusAnima.exe` ในโฟลเดอร์ HoYoPlay / Program Files ทุกไดรฟ์ อ่านเวอร์ชันจาก `config.ini` (ตั้ง path เองได้ในหน้าตั้งค่า)
+- **ติดตามทุกแพตช์อัตโนมัติ** — จำทุกไฟล์ที่เคยเห็นไว้ใน library ของแต่ละเกม เมื่อเกมอัปเดต (ไฟล์ `.usm` หรือ `config.ini` เปลี่ยน) แอปจะสแกนใหม่เองภายใน ~3 วินาที แล้วแจ้งเตือน "พบคัตซีนใหม่ N ไฟล์" พร้อมติดป้าย **NEW / UPDATED** และตัวกรอง *ใหม่ในแพตช์นี้*
+  - ไฟล์ HSR เก่าจะได้เวอร์ชันที่เริ่มมีไฟล์นั้นจากฐานคีย์ `keys_latest.json` (เช่น `0.7`, `2.3`) จึงกรองตามเวอร์ชันได้ตั้งแต่วันแรก
+- **กริดภาพตัวอย่างลื่นไหล** — render เฉพาะแถวที่มองเห็น, ภาพตัวอย่างสร้างเบื้องหลัง (ของที่อยู่บนจอก่อน แล้วค่อยทยอยทั้งคลัง) และแคชไว้ถาวร
+- **เล่นในแอป** — ถอดรหัส + รวมเสียงเป็น MP4 (H.264/AAC) หรือ WebM (VP9/Opus) แล้วเล่นด้วย `<video>` ปกติ สลับภาษาเสียงได้ระหว่างดู (เล่นต่อจากเวลาเดิม) แคชผลไว้ จำกัดขนาดได้
+- **ส่งออก** — เลือกหลายไฟล์ (Ctrl/Shift-click) แล้วส่งออก MP4 ที่มีเสียงทุกภาษาพร้อม metadata ภาษา, มีแถบความคืบหน้า/ยกเลิกได้
+- **คีย์ถอดรหัส** — ใช้แหล่งคีย์และกฎจับคู่ชื่อเดียวกับเวอร์ชัน Python (runtime capture → AES catalog → user import → keys_latest → bundled) + ปุ่ม *อัปเดตคีย์จากออนไลน์* (hoyo-files `hkrpg_keys.json`) และนำเข้าไฟล์คีย์ JSON ได้หลายรูปแบบ
+  - คีย์ AES จากภายนอกต้องผ่าน oracle (ถอดแพ็กเก็ตแรกแล้วต้องเจอ H.264 start code) ก่อนใช้งานจริง, คีย์ legacy หลายตัวเลือกจะถูก probe ด้วย ffmpeg `-err_detect explode` แล้วเลือกตัวที่ถอดได้สะอาด
+- **ภาษาไทย / English**, ธีมมืดแบบ AstralOS (เดียวกับ Celestia Peeking)
 
-### 3. 👁️ Real-time File Watcher (จับไฟล์ขณะเกมกำลังเล่น)
-- สำหรับเกมที่มีระบบ **On-Demand Streaming Cutscenes** (ดาวน์โหลดวิดีโอมาเฉพาะตอนเล่นถึงบทนั้นๆ แล้วลบทิ้งอัตโนมัติ)
-- เปิดแท็บ **👁️ File Watcher** ทิ้งไว้ขณะเล่นเกม ระบบจะคอยสอดส่องและคัดลอกไฟล์ `.usm` และ `.mp4` ออกมาเก็บไว้ใน `output/watched/` ทันทีที่เกมโหลดลงเครื่อง ก่อนที่ตัวเกมจะลบทิ้ง
+## 🚀 เริ่มใช้งาน
 
----
+### สิ่งที่ต้องมี
+- Windows 10/11 (มี WebView2 อยู่แล้วใน Windows 11)
+- `ffmpeg.exe` (ต้องมี `libopus`) และ `vgmstream-cli.exe` — แอปหาให้อัตโนมัติจาก: ค่าที่ตั้งในแอป → โฟลเดอร์ `tools\` ข้าง exe → `%LOCALAPPDATA%\LayguViewer\tools\` → `config.json` ของโปรเจกต์นี้ → vgmstream ของ Preload Peeking
 
-### 4. 🎬 In-App Cutscene Player & Asset Inspector
-- **ตรวจจับข้อมูล Asset เชิงลึก**: แสดงที่อยู่ไฟล์ VFS ในเกม (`Movies/...`), ตัวละคร/เควสต์ที่เกี่ยวข้อง, ความละเอียด, เฟรมเรต, ความยาว และขนาดไฟล์
-- **แยกหมวดหมู่ตามบท (Chapter Categories)**: ตรวจจับบทของคัตซีน (Chapter 0 ถึง 4) ให้อัตโนมัติในช่อง Category Filter
-- **ตรวจสอบสถานะเสียง**: ระบุวิดีโอที่เป็น Silent Dummy Track (1-2 kbps) และชี้เป้า Wwise SoundBank ที่เกมเรียกใช้
-- **Multilingual Audio Syncer**: สลับเลือกฟังเสียงพากย์ได้ทันที (JP, CN, EN, BGM Only, Original, Custom)
-- **Fast Lossless Muxing (< 0.5s)**: รวมเสียงกับภาพด้วย FFmpeg Stream Copy ไม่ต้องเรนเดอร์ใหม่ ภาพคมชัดระดับ Bit-perfect 100%
-
----
-
-### 5. 📹 Video Extractor (Generic & numPath)
-- สกัดคลิปวิดีโอเกมเพลย์และสกิลไกด์ **186+ คลิป** จาก `StreamingAssets/numPath/*.data` ออกมาเป็นไฟล์ MP4 แท้
-- กู้คืนชื่อและโครงสร้างไดเรกทอรีเดิมตามที่ระบุในไฟล์ดัชนีของตัวเกม (`Movies/Mobile/Guide/...`, `SceneEffect/...`, `UI/...`)
-- มีระบบ **4K Upscaling** ด้วย Lanczos Algorithm ผ่าน FFmpeg
-
----
-
-### 6. 🎵 Audio & Voiceovers Extractor
-- Unpack กล่องเสียง Wwise SoundBanks (`.pck`, `.bnk`)
-- สกัดและแปลงเสียงพากย์ 3 ภาษา (จีน, ญี่ปุ่น, อังกฤษ) เป็นไฟล์ `.wav` คุณภาพสูง 48kHz ด้วย `vgmstream`
-- ดึงเพลงประกอบ BGM (Streams) และเอฟเฟกต์เสียง SFX ครบถ้วน
-
----
-
-### 7. 🧊 3D Models & Textures
-- ดึงโมเดล 3D (Mesh, GameObject) ออกมาเป็นไฟล์ `.obj` / `.gltf`
-- ดึง Texture2D และ UI Sprites ออกมาเป็น `.png`
-- รองรับการทำงานร่วมกับ **AnimeStudio Engine** (`--game NetEase`) และ Type Definitions จาก `DummyDlls`
-
----
-
-### 8. 📦 Data Mining & Game Configs
-- ดึงสารบัญ VFS ดั้งเดิม **227,378 ไฟล์** ผ่าน C++ Native VFS Bridge เชื่อมต่อ `CoreLib.dll`
-- Export พิกัดตำแหน่ง NPC และจุดเกิดยานพาหนะทั่วแผนที่โลก (`sceneitem_placements.json`)
-- Export ตาราง Lua RPC signatures, Game Constants, และ Handlers
-
----
-
-## 🚀 วิธีการติดตั้งและเปิดใช้งาน
-
-### ข้อกำหนดเบื้องต้น (Prerequisites)
-- Python 3.10+
-- FFmpeg (ติดตั้งในระบบหรือระบุ path ใน `config.json`)
-- VGMStream (สำหรับถอดรหัส Wwise `.wem` -> `.wav`)
-
-### ติดตั้ง Libraries
+### Build
 ```powershell
-pip install -r requirements.txt
+cd viewer\app
+npm install
+npx tauri build
+```
+ไฟล์ที่ได้: `viewer\target\release\laygu-viewer.exe` (ไฟล์เดียว ~12 MB, ไม่ต้องติดตั้ง)
+
+ระหว่างพัฒนา: `npx tauri dev`
+
+### ข้อมูลของแอป
+ทุกอย่างอยู่ที่ `%APPDATA%\com.laygu.viewer\`
+- `settings.json` — ค่าตั้งค่า
+- `library-hsr.json`, `library-nexus_anima.json` — ประวัติไฟล์ต่อเวอร์ชัน (ลบทิ้ง = เริ่มติดตามใหม่)
+- `thumbs\`, `cache\` — ภาพตัวอย่างและวิดีโอที่ถอดแล้ว (ล้างได้จากหน้าตั้งค่า)
+- `keys\` — คีย์ที่นำเข้า (`hsr-user-keys.json`) และ catalog ที่ดาวน์โหลด (`hkrpg_keys.json`)
+
+แอปยังอ่านคีย์จากรากโปรเจกต์นี้ด้วย (`assets/usm_keys.json`, `keys_latest.json`, `assets/usm_aes_catalog.json`, `output/videos/runtime_video_keys.jsonl`) เมื่อรัน exe จากใน repo
+
+## 🧱 โครงสร้าง
+
+```
+viewer/
+├─ crates/usm-core     # Rust: USM demux, Sofdec2 mask, VideoAES CTR, PBKDF2, key resolver,
+│                      #       game adapters, library diff, ffmpeg/vgmstream pipeline
+├─ crates/usm-cli      # CLI ทดสอบ: usm scan|index|inspect|demux|export|thumb|keystat
+├─ app/src-tauri       # Tauri backend: state, thumbnail workers, watcher, commands
+├─ app/src             # React 19 + Tailwind v4 UI (virtualized grid, player, settings)
+└─ tests/python_oracle.py   # oracle เทียบกับตัวถอดรหัส Python เดิม
 ```
 
-### การเปิดใช้งาน (Launch GUI)
-ดับเบิลคลิกไฟล์:
-```
-run_app.bat
-```
-*(มีระบบ Auto-detect Python 3.10+ ในตัว)*  
-หรือรันผ่าน PowerShell / Terminal:
+### ความถูกต้อง (parity กับเวอร์ชัน Python)
+`usm demux` เทียบกับ `tests/python_oracle.py` — sha1 ของทุก elementary stream ตรงกันทุกไบต์ใน 6 ไฟล์ตัวอย่าง (HSR legacy VP9 + ADX×4, AES จาก catalog, AES จาก runtime capture, ไฟล์ใน Persistent, ไฟล์ plain, Nexus Anima)
+
 ```powershell
-python app.py
+$env:LAYGU_FFMPEG = "path\to\ffmpeg.exe"
+python viewer\tests\python_oracle.py <file.usm>
+viewer\target\release\usm.exe demux <file.usm> <out_dir> --keys .
 ```
 
-### การรันผ่าน Command Line (CLI)
-```powershell
-# สกัดเฉพาะวิดีโอ
-python cli.py --videos
+`usm index hsr --keys .` บน install v4.7: 1,236 ไฟล์ — VideoAES 134 (มีคีย์ครบ), legacy 792, plain 310
 
-# สกัดเฉพาะเสียงพากย์และเพลง
-python cli.py --audio
-
-# สกัดตารางข้อมูล Datamine
-python cli.py --datamine
-
-# สกัดโมเดล 3D และ Texture
-python cli.py --models --textures
-
-# สกัดทั้งหมดพร้อมกัน
-python cli.py --all
-```
+## ⚠️ ข้อจำกัดที่รู้อยู่
+- คัตซีน HSR แบบ VideoAES ของแพตช์ใหม่จะขึ้น **ไม่มีคีย์** จนกว่า catalog ออนไลน์จะมีคีย์ หรือจะนำเข้าคีย์เอง
+- Nexus Anima: ชื่อไฟล์เป็น hash (ไม่มีตารางชื่อที่อ่านได้) และยังไม่ทราบว่าแทร็กเสียง 1–4 เป็นภาษาอะไร — ตั้งชื่อแทร็กเองได้ในหน้าตั้งค่า
+- ffmpeg 3.4 รุ่นเก่าใช้ได้ แต่แนะนำรุ่นใหม่กว่า
 
 ---
 
-## 📁 โครงสร้างโปรเจกต์ (Repository Structure)
+## 📦 เครื่องมือเดิม (Python, legacy)
+โค้ด Python เดิม (`app.py`, `core/`, `tools/`) ยังอยู่ใน repo เป็น reference/oracle สำหรับตรวจความถูกต้อง — รันได้ด้วย `run_app.bat` แต่จะไม่พัฒนาต่อ
 
-```
-InfiniteLaygu-Extractor/
-├── app.py                     # 4K High-DPI Desktop GUI (CustomTkinter)
-├── cli.py                     # Command-line interface
-├── run_app.bat                # Windows Batch launcher (Auto Python detection)
-├── config.json                # เส้นทาง Game Client และ Tools
-├── config.example.json        # ตัวอย่างไฟล์ Config
-├── requirements.txt           # รายการ Python dependencies
-├── assets/
-│   ├── usm_keys.json          # ฐานข้อมูลรหัสถอดรหัส CRI USM (896+ คีย์)
-│   └── showcase.png           # ภาพประกอบ UI
-├── core/
-│   ├── usm_converter.py       # CRI Sofdec2 Decryptor & Remuxer Engine
-│   ├── cutscene_syncer.py     # ตัววิเคราะห์คัตซีน + Muxing Engine + จัดหมวดหมู่ตามบท
-│   ├── video_extractor.py     # ตัวสกัดวิดีโอ + Universal Video Scanner + Chapter Filter
-│   ├── audio_extractor.py     # ตัวสกัดเสียง Wwise SoundBanks + Universal Audio Scanner
-│   ├── model_extractor.py     # บริดจ์เชื่อมต่อ AnimeStudio ดึงโมเดล 3D
-│   ├── datamine_extractor.py  # ตัวดึงข้อมูล Datamine และพิกัดโลก
-│   ├── vfs_core.py            # C++ Native VFS Bridge สำหรับ CoreLib.dll
-│   └── utils.py               # ฟังก์ชันยูทิลิตี้และ Logger
-└── output/                    # โฟลเดอร์ปลายทางที่เก็บผลลัพธ์
-    ├── videos/
-    ├── audio/
-    ├── datamine/
-    ├── models_and_textures/
-    └── watched/
-```
-
----
-
-## ⚖️ License & Disclaimer
-โปรเจกต์นี้จัดทำขึ้นเพื่อการศึกษาและการวิจัยทางวิศวกรรมย้อนกลับ (Reverse Engineering & Educational Datamining)
+## License
+[LGPL-3.0](LICENSE)
