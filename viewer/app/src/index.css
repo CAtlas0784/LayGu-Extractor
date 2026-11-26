@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+/* AstralOS neutral dark (shared look with Celestia Peeking) */
+@theme {
+  --color-canvas: #111113;
+  --color-chrome: #141416;
+  --color-card: #1b1b1e;
+  --color-well: #121214;
+  --color-hover: #222226;
+  --color-line: rgba(255, 255, 255, 0.06);
+  --color-fg: #ffffff;
+  --color-fg-2: #a3a3a3;
+  --color-fg-3: #737373;
+  --color-ok: #10b981;
+  --color-warn: #f59e0b;
+  --color-bad: #f43f5e;
+  --color-info: #38bdf8;
+  --color-accent: #e3b45c;
+  --font-sans: 'Kanit', 'Segoe UI Variable', 'Segoe UI', 'Leelawadee UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+input,
+select,
+textarea {
+  user-select: text;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* thumbnails fade in once decoded, no layout shift */
+.thumb-img {
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+.thumb-img[data-loaded='true'] {
+  opacity: 1;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+.skeleton {
+  background: linear-gradient(90deg, #18181b 0%, #202024 50%, #18181b 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+  .thumb-img {
+    transition: none;
+  }
+}

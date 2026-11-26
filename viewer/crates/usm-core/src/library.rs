@@ -26,6 +26,9 @@ pub struct Entry {
     /// Missing from the latest scan.
     #[serde(default)]
     pub removed: bool,
+    /// Cached header facts (cleared when size/mtime change).
+    #[serde(default)]
+    pub info: Option<crate::usm::UsmInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -92,6 +95,7 @@ impl Library {
                             changed_version: None,
                             baseline: true,
                             removed: false,
+                            info: None,
                         }
                     } else {
                         s.new.push(f.rel.clone());
@@ -103,6 +107,7 @@ impl Library {
                             changed_version: None,
                             baseline: false,
                             removed: false,
+                            info: None,
                         }
                     };
                     self.entries.insert(f.rel.clone(), entry);
@@ -115,6 +120,7 @@ impl Library {
                         e.size = f.size;
                         e.mtime = f.mtime;
                         e.changed_version = version.map(String::from);
+                        e.info = None;
                         s.changed.push(f.rel.clone());
                     }
                     if e.first_seen_version.is_none() {

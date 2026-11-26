@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/usm-core", "crates/usm-cli"]
+members = ["crates/usm-core", "crates/usm-cli", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

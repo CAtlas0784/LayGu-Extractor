@@ -5,7 +5,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::crypto;
 
@@ -114,7 +114,7 @@ pub fn read_nonce(path: &Path) -> Option<[u8; 8]> {
     None
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoCodec {
     Ivf,
@@ -138,7 +138,7 @@ impl VideoCodec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioFormat {
     Hca,
@@ -324,7 +324,7 @@ pub fn demux_to_dir(
 }
 
 /// Cheap header facts used by the scanner (reads only the first chunks).
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsmInfo {
     pub nonce: Option<String>,
     /// "videoaes" | "legacy-or-plain" | "unknown"
@@ -334,46 +334,74 @@ pub struct UsmInfo {
     pub audio_format: Option<AudioFormat>,
 }
 
+/// Reads only chunk headers + the first bytes of stream payloads (seeking past
+/// the rest), so indexing a 1,000-file install stays fast even on HDDs.
+/// Header chunks (type != 0) are small and read whole to find the nonce.
 pub fn inspect(path: &Path) -> Result<UsmInfo> {
+    use std::io::{Seek, SeekFrom};
     let mut info = UsmInfo { encryption: "unknown".into(), ..Default::default() };
-    let mut r = ChunkReader::open(path)?;
-    let mut seen = 0;
-    while let Some(c) = r.next_chunk()? {
-        seen += 1;
-        if seen > 600 {
+    let mut f = BufReader::with_capacity(64 * 1024, File::open(path).with_context(|| format!("open {}", path.display()))?);
+    let mut stream_chunks_after_video = 0usize;
+    for _ in 0..400 {
+        let mut hdr = [0u8; 8];
+        if f.read_exact(&mut hdr).is_err() {
             break;
         }
-        let range = c.payload_range();
-        if c.is_video() && info.nonce.is_none() {
-            let start = (c.body.get(1).copied().unwrap_or(0) as usize).min(c.body.len());
-            if let Some(at) = memchr::memmem::find(&c.body[start..], NONCE_MARKER) {
-                if at >= 8 {
-                    let n = &c.body[start + at - 8..start + at];
-                    info.encryption = if n.iter().any(|&b| b != 0) { "videoaes" } else { "legacy-or-plain" }.into();
-                    info.nonce = Some(hex::encode(n));
-                }
-            }
-        }
-        if c.payload_type() != 0 {
+        let magic = &hdr[..4];
+        let size = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        let is_v = magic == b"@SFV";
+        let is_a = magic == b"@SFA";
+        if !(is_v || is_a) || size < 8 {
+            f.seek(SeekFrom::Current(size as i64))?;
             continue;
         }
-        if c.is_video() && info.video_codec.is_none() {
-            info.video_codec = Some(VideoCodec::sniff(&c.body[range]));
-        } else if c.is_audio() && !info.audio_channels.contains(&c.channel()) {
-            if info.audio_format.is_none() {
-                info.audio_format = Some(AudioFormat::sniff(&c.body[range]));
+        let mut head = [0u8; 8];
+        f.read_exact(&mut head)?;
+        let ptype = head[7] & 3;
+        let off = head[1] as usize;
+        let pad = u16::from_be_bytes([head[2], head[3]]) as usize;
+        if ptype != 0 {
+            // header/section chunk: read whole (small) to look for the nonce
+            let mut rest = vec![0u8; size - 8];
+            f.read_exact(&mut rest)?;
+            if is_v && info.nonce.is_none() && size <= 1 << 20 {
+                let mut body = head.to_vec();
+                body.extend_from_slice(&rest);
+                let start = off.min(body.len());
+                if let Some(at) = memchr::memmem::find(&body[start..], NONCE_MARKER) {
+                    if at >= 8 {
+                        let n = &body[start + at - 8..start + at];
+                        info.encryption = if n.iter().any(|&b| b != 0) { "videoaes" } else { "legacy-or-plain" }.into();
+                        info.nonce = Some(hex::encode(n));
+                    }
+                }
             }
-            info.audio_channels.push(c.channel());
+            continue;
         }
-        if info.nonce.is_some() && info.video_codec.is_some() && seen > 64 {
-            break;
+        // stream packet: peek the first 32 payload bytes, skip the rest
+        let end = size.saturating_sub(pad);
+        let mut consumed = 8usize;
+        if off >= 8 && off < end {
+            f.seek(SeekFrom::Current((off - 8) as i64))?;
+            let want = (end - off).min(32);
+            let mut peek = vec![0u8; want];
+            f.read_exact(&mut peek)?;
+            consumed = off + want;
+            if is_v && info.video_codec.is_none() {
+                info.video_codec = Some(VideoCodec::sniff(&peek));
+            } else if is_a && !info.audio_channels.contains(&head[4]) {
+                if info.audio_format.is_none() {
+                    info.audio_format = Some(AudioFormat::sniff(&peek));
+                }
+                info.audio_channels.push(head[4]);
+            }
         }
-    }
-    if info.nonce.is_none() {
-        // marker can sit in a later packet in Persistent copies: full scan fallback
-        if let Some(n) = read_nonce(path) {
-            info.encryption = if n.iter().any(|&b| b != 0) { "videoaes" } else { "legacy-or-plain" }.into();
-            info.nonce = Some(hex::encode(n));
+        f.seek(SeekFrom::Current((size - consumed) as i64))?;
+        if info.video_codec.is_some() {
+            stream_chunks_after_video += 1;
+            if info.nonce.is_some() && stream_chunks_after_video > 24 {
+                break;
+            }
         }
     }
     info.audio_channels.sort();

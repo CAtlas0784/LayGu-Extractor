@@ -79,6 +79,25 @@ fn main() -> Result<()> {
                 println!("  {} {}", f.rel, f.size);
             }
         }
+        Some("index") => {
+            let id = parse_game(pos.get(1).context("game")?)?;
+            let inst = games::detect(id, pos.get(2).map(Path::new)).context("game not found")?;
+            let ks = KeyStore::load(key_dirs);
+            let t0 = std::time::Instant::now();
+            let files = games::scan(&inst);
+            let mut enc: HashMap<String, usize> = HashMap::new();
+            let mut status: HashMap<String, usize> = HashMap::new();
+            let mut codecs: HashMap<String, usize> = HashMap::new();
+            for f in &files {
+                let info = usm::inspect(&f.path)?;
+                *enc.entry(info.encryption.clone()).or_default() += 1;
+                *codecs.entry(format!("{:?}/{:?}x{}", info.video_codec, info.audio_format, info.audio_channels.len())).or_default() += 1;
+                let st = media::quick_status(&info, &ks.resolve(&f.stem));
+                *status.entry(format!("{st:?}")).or_default() += 1;
+            }
+            println!("{} files in {:.2}s", files.len(), t0.elapsed().as_secs_f32());
+            println!("encryption {enc:?}\nstatus {status:?}\ncodecs {codecs:?}");
+        }
         Some("inspect") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             println!("{}", serde_json::to_string_pretty(&usm::inspect(&p)?)?);
