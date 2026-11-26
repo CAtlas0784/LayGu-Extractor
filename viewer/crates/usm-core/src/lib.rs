@@ -1,0 +1,9 @@
+//! Laygu Viewer core: CRI USM demux/decrypt, key resolution, game adapters,
+//! library tracking and the ffmpeg/vgmstream media pipeline.
+
+pub mod crypto;
+pub mod games;
+pub mod keys;
+pub mod library;
+pub mod media;
+pub mod usm;
