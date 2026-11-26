@@ -28,6 +28,10 @@ pub struct Settings {
     pub preferred_audio: HashMap<String, u8>,
     pub language: String,
     pub export_dir: Option<String>,
+    /// "mp4" or "mkv"
+    pub export_format: String,
+    /// Leave files that already exist in the export folder untouched.
+    pub export_skip_existing: bool,
     pub auto_watch: bool,
     pub prefetch_thumbs: bool,
     pub cache_limit_gb: f64,
@@ -44,6 +48,8 @@ impl Default for Settings {
             preferred_audio: HashMap::new(),
             language: "th".into(),
             export_dir: None,
+            export_format: "mp4".into(),
+            export_skip_existing: true,
             auto_watch: true,
             prefetch_thumbs: true,
             cache_limit_gb: 6.0,

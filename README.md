@@ -1,80 +1,99 @@
-# LayGu Viewer — Honkai Cutscene Viewer
+# LayGu Viewer
 
-> แอปเปิดดูคัตซีน (CRI USM) ของเกมตระกูล **Honkai** แบบอัตโนมัติ — เปิดแอปแล้วเจอคัตซีนทั้งหมดพร้อมภาพตัวอย่าง กดดูได้ทันทีพร้อมเสียงพากย์ทุกภาษา และเมื่อเกมอัปเดต แอปจะสแกนใหม่เองแล้วติดป้าย **ใหม่ / อัปเดต** ให้คัตซีนของแพตช์นั้น
->
-> เขียนใหม่ทั้งหมดด้วย **Rust + Tauri** (เดิมเป็น Python/Tkinter ที่เลื่อนแล้วกระตุก) — กริดแบบ virtualized เลื่อนลื่นแม้มีหลายพันไฟล์
+**ภาษาไทย** | [English](docs/README.en.md)
+
+แอปสำหรับเปิดดูคัตซีน (CRI USM) ของ Honkai: Star Rail และ Honkai: Nexus Anima บน Windows
+เปิดแอปแล้วจะเห็นคัตซีนทั้งหมดในเครื่องพร้อมภาพตัวอย่าง กดดูได้เลย สลับเสียงพากย์ได้ และพอเกมอัปเดต แอปจะสแกนใหม่เองแล้วบอกว่าแพตช์นี้มีอะไรเพิ่มหรือเปลี่ยน
+
+เวอร์ชันนี้เขียนใหม่ด้วย Rust + Tauri แทนตัวเดิมที่เป็น Python/Tkinter ซึ่งเลื่อนแล้วกระตุกเมื่อมีไฟล์เยอะ
 
 ![คลังคัตซีน Honkai: Star Rail](docs/screenshots/library-hsr.jpg)
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/player.jpg" alt="เล่นคัตซีนพร้อมสลับเสียงพากย์ 4 ภาษา" /></td>
+    <td width="50%"><img src="docs/screenshots/player.jpg" alt="ตัวเล่นในแอป" /></td>
     <td width="50%"><img src="docs/screenshots/library-nexus-anima.jpg" alt="คลังคัตซีน Honkai: Nexus Anima" /></td>
   </tr>
   <tr>
-    <td align="center"><sub>ตัวเล่นในแอป — สลับภาษาเสียงได้, แสดง VideoID และที่มาของคีย์</sub></td>
-    <td align="center"><sub>Honkai: Nexus Anima — 51 คัตซีน (ชื่อไฟล์เป็น hash)</sub></td>
+    <td align="center"><sub>ตัวเล่น: สลับภาษาเสียงได้ แสดง VideoID และที่มาของคีย์</sub></td>
+    <td align="center"><sub>Nexus Anima: 51 คัตซีน ชื่อไฟล์เป็น hash</sub></td>
   </tr>
 </table>
 
-| เกม | สถานะ | หมายเหตุ |
+## เกมที่รองรับ
+
+| เกม | ไฟล์ที่ทดสอบ | รายละเอียด |
 |---|---|---|
-| **Honkai: Star Rail** | ✅ รองรับเต็ม | 1,236 ไฟล์ (v4.7) — legacy mask, VideoAES (AES-128-CTR), เสียง HCA/ADX 4 ภาษา |
-| **Honkai: Nexus Anima** | ✅ รองรับ | 51 ไฟล์ (v0.75) — VP9 + ADX 4 แทร็ก, ไม่เข้ารหัส, ชื่อไฟล์เป็น hash |
+| Honkai: Star Rail | 1,236 ไฟล์ (v4.7) | legacy mask, VideoAES (AES-128-CTR), เสียง HCA/ADX 4 ภาษา |
+| Honkai: Nexus Anima | 51 ไฟล์ (v0.75) | VP9 + ADX 4 แทร็ก ไม่เข้ารหัส |
 
----
+## ทำอะไรได้บ้าง
 
-## ✨ ฟีเจอร์
+**หาเกมเอง** ค้นหา `StarRail.exe` / `NexusAnima.exe` ในโฟลเดอร์ HoYoPlay และ Program Files ทุกไดรฟ์ แล้วอ่านเวอร์ชันจาก `config.ini` ถ้าหาไม่เจอก็ตั้ง path เองได้ในหน้าตั้งค่า
 
-- **ตรวจหาเกมอัตโนมัติ** — หา `StarRail.exe` / `NexusAnima.exe` ในโฟลเดอร์ HoYoPlay / Program Files ทุกไดรฟ์ อ่านเวอร์ชันจาก `config.ini` (ตั้ง path เองได้ในหน้าตั้งค่า)
-- **ติดตามทุกแพตช์อัตโนมัติ** — จำทุกไฟล์ที่เคยเห็นไว้ใน library ของแต่ละเกม เมื่อเกมอัปเดต (ไฟล์ `.usm` หรือ `config.ini` เปลี่ยน) แอปจะสแกนใหม่เองภายใน ~3 วินาที แล้วแจ้งเตือน "พบคัตซีนใหม่ N ไฟล์" พร้อมติดป้าย **NEW / UPDATED** และตัวกรอง *ใหม่ในแพตช์นี้*
-  - ไฟล์ HSR เก่าจะได้เวอร์ชันที่เริ่มมีไฟล์นั้นจากฐานคีย์ `keys_latest.json` (เช่น `0.7`, `2.3`) จึงกรองตามเวอร์ชันได้ตั้งแต่วันแรก
-- **กริดภาพตัวอย่างลื่นไหล** — render เฉพาะแถวที่มองเห็น, ภาพตัวอย่างสร้างเบื้องหลัง (ของที่อยู่บนจอก่อน แล้วค่อยทยอยทั้งคลัง) และแคชไว้ถาวร
-- **เล่นในแอป** — ถอดรหัส + รวมเสียงเป็น MP4 (H.264/AAC) หรือ WebM (VP9/Opus) แล้วเล่นด้วย `<video>` ปกติ สลับภาษาเสียงได้ระหว่างดู (เล่นต่อจากเวลาเดิม) แคชผลไว้ จำกัดขนาดได้
-- **ส่งออก** — เลือกหลายไฟล์ (Ctrl/Shift-click) แล้วส่งออก MP4 ที่มีเสียงทุกภาษาพร้อม metadata ภาษา, มีแถบความคืบหน้า/ยกเลิกได้
-- **คีย์ถอดรหัส** — ใช้แหล่งคีย์และกฎจับคู่ชื่อเดียวกับเวอร์ชัน Python (runtime capture → AES catalog → user import → keys_latest → bundled) + ปุ่ม *อัปเดตคีย์จากออนไลน์* (hoyo-files `hkrpg_keys.json`) และนำเข้าไฟล์คีย์ JSON ได้หลายรูปแบบ
-  - คีย์ AES จากภายนอกต้องผ่าน oracle (ถอดแพ็กเก็ตแรกแล้วต้องเจอ H.264 start code) ก่อนใช้งานจริง, คีย์ legacy หลายตัวเลือกจะถูก probe ด้วย ffmpeg `-err_detect explode` แล้วเลือกตัวที่ถอดได้สะอาด
-- **ภาษาไทย / English**, ธีมมืดแบบ AstralOS (เดียวกับ Celestia Peeking)
+**ติดตามแพตช์** แอปจำทุกไฟล์ที่เคยเห็นไว้ในเครื่อง เมื่อไฟล์ `.usm` หรือ `config.ini` เปลี่ยน จะสแกนใหม่ภายในราว 3 วินาที ติดป้าย NEW / UPDATED และมีตัวกรอง "ใหม่ในแพตช์นี้"
+ครั้งแรกที่เปิด แอปดูจากเวลาของไฟล์ว่าชุดไหนมากับแพตช์ล่าสุด ส่วนไฟล์ HSR เก่าจะได้เวอร์ชันจาก `keys_latest.json` ถ้ามี
 
-## 🚀 เริ่มใช้งาน
+**กริดที่เลื่อนลื่น** สร้างเฉพาะแถวที่อยู่บนจอ ภาพตัวอย่างทำเบื้องหลัง (ของที่เห็นอยู่ก่อน) และเก็บแคชไว้
 
-### สิ่งที่ต้องมี
-- Windows 10/11 (มี WebView2 อยู่แล้วใน Windows 11)
-- `ffmpeg.exe` (ต้องมี `libopus`) และ `vgmstream-cli.exe` — แอปหาให้อัตโนมัติจาก: ค่าที่ตั้งในแอป → โฟลเดอร์ `tools\` ข้าง exe → `%LOCALAPPDATA%\LayguViewer\tools\` → `config.json` ของโปรเจกต์นี้ → vgmstream ของ Preload Peeking
+**เล่นในแอป** ถอดรหัสแล้วรวมเสียงเป็น MP4 (H.264/AAC) หรือ WebM (VP9/Opus) สลับภาษาเสียงระหว่างดูได้โดยเล่นต่อจากเวลาเดิม ผลลัพธ์เก็บแคชไว้และจำกัดขนาดได้
+
+**ส่งออก** กดปุ่ม "เลือกหลายรายการ" แล้วคลิกการ์ด (Shift-คลิกเพื่อเลือกเป็นช่วง) หรือใช้ "เลือกทั้งหมดที่แสดง" / "เลือกเฉพาะใหม่" จากนั้นกดส่งออก
+หน้าต่างส่งออกจำโฟลเดอร์ล่าสุดไว้ เลือก MP4 หรือ MKV ได้ และข้ามไฟล์ที่มีอยู่แล้วได้ ไฟล์ที่ได้มีเสียงครบทุกภาษาพร้อม metadata ภาษา
+
+**คีย์ถอดรหัส** ลำดับแหล่งคีย์และกฎจับคู่ชื่อเหมือนตัว Python เดิม (runtime capture, AES catalog, user import, keys_latest, bundled) มีปุ่มอัปเดตคีย์จากออนไลน์ (`hkrpg_keys.json` ของ hoyo-files) และนำเข้าไฟล์คีย์ JSON ได้
+คีย์ AES จากภายนอกต้องถอดแพ็กเก็ตแรกแล้วเจอ H.264 start code ก่อนถึงจะใช้ ส่วนคีย์ legacy ที่มีหลายตัวเลือกจะลองถอดด้วย ffmpeg `-err_detect explode` แล้วเลือกตัวที่ไม่มี error
+
+**ภาษา** ไทยและอังกฤษ
+
+## เริ่มใช้งาน
+
+ต้องมี
+
+- Windows 10/11 (Windows 11 มี WebView2 อยู่แล้ว)
+- `ffmpeg.exe` ที่มี `libopus` และ `vgmstream-cli.exe`
+
+แอปหา ffmpeg/vgmstream ตามลำดับนี้: ค่าในหน้าตั้งค่า, โฟลเดอร์ `tools\` ข้าง exe, `%LOCALAPPDATA%\LayguViewer\tools\`, `config.json` ของโปรเจกต์นี้, vgmstream ของ Preload Peeking
 
 ### Build
+
 ```powershell
 cd viewer\app
 npm install
 npx tauri build
 ```
-ไฟล์ที่ได้: `viewer\target\release\laygu-viewer.exe` (ไฟล์เดียว ~12 MB, ไม่ต้องติดตั้ง)
 
-ระหว่างพัฒนา: `npx tauri dev`
+ได้ไฟล์ `viewer\target\release\laygu-viewer.exe` ไฟล์เดียว ประมาณ 12 MB ไม่ต้องติดตั้ง
+ระหว่างพัฒนาใช้ `npx tauri dev`
 
 ### ข้อมูลของแอป
-ทุกอย่างอยู่ที่ `%APPDATA%\com.laygu.viewer\`
-- `settings.json` — ค่าตั้งค่า
-- `library-hsr.json`, `library-nexus_anima.json` — ประวัติไฟล์ต่อเวอร์ชัน (ลบทิ้ง = เริ่มติดตามใหม่)
-- `thumbs\`, `cache\` — ภาพตัวอย่างและวิดีโอที่ถอดแล้ว (ล้างได้จากหน้าตั้งค่า)
-- `keys\` — คีย์ที่นำเข้า (`hsr-user-keys.json`) และ catalog ที่ดาวน์โหลด (`hkrpg_keys.json`)
 
-แอปยังอ่านคีย์จากรากโปรเจกต์นี้ด้วย (`assets/usm_keys.json`, `keys_latest.json`, `assets/usm_aes_catalog.json`, `output/videos/runtime_video_keys.jsonl`) เมื่อรัน exe จากใน repo
+เก็บที่ `%APPDATA%\com.laygu.viewer\`
 
-## 🧱 โครงสร้าง
+| ไฟล์ | ใช้ทำอะไร |
+|---|---|
+| `settings.json` | ค่าตั้งค่า รวมถึงโฟลเดอร์และรูปแบบไฟล์ส่งออก |
+| `library-hsr.json`, `library-nexus_anima.json` | ประวัติไฟล์ต่อเวอร์ชัน ลบทิ้งเพื่อเริ่มติดตามใหม่ |
+| `thumbs\`, `cache\` | ภาพตัวอย่างและวิดีโอที่ถอดแล้ว ล้างได้จากหน้าตั้งค่า |
+| `keys\` | คีย์ที่นำเข้า (`hsr-user-keys.json`) และ catalog ที่ดาวน์โหลด (`hkrpg_keys.json`) |
+
+ถ้ารัน exe จากใน repo แอปจะอ่านคีย์จากรากโปรเจกต์ด้วย (`assets/usm_keys.json`, `keys_latest.json`, `assets/usm_aes_catalog.json`, `output/videos/runtime_video_keys.jsonl`)
+
+## โครงสร้าง
 
 ```
 viewer/
-├─ crates/usm-core     # Rust: USM demux, Sofdec2 mask, VideoAES CTR, PBKDF2, key resolver,
-│                      #       game adapters, library diff, ffmpeg/vgmstream pipeline
-├─ crates/usm-cli      # CLI ทดสอบ: usm scan|index|inspect|demux|export|thumb|keystat
-├─ app/src-tauri       # Tauri backend: state, thumbnail workers, watcher, commands
-├─ app/src             # React 19 + Tailwind v4 UI (virtualized grid, player, settings)
-└─ tests/python_oracle.py   # oracle เทียบกับตัวถอดรหัส Python เดิม
+├─ crates/usm-core        USM demux, Sofdec2 mask, VideoAES CTR, PBKDF2, key resolver,
+│                         game adapters, library diff, ffmpeg/vgmstream pipeline
+├─ crates/usm-cli         CLI สำหรับทดสอบ: usm scan|index|inspect|demux|export|thumb|keystat
+├─ app/src-tauri          Tauri backend: state, ภาพตัวอย่าง, watcher, commands
+├─ app/src                UI ด้วย React 19 + Tailwind v4
+└─ tests/python_oracle.py เทียบผลกับตัวถอดรหัส Python เดิม
 ```
 
-### ความถูกต้อง (parity กับเวอร์ชัน Python)
-`usm demux` เทียบกับ `tests/python_oracle.py` — sha1 ของทุก elementary stream ตรงกันทุกไบต์ใน 6 ไฟล์ตัวอย่าง (HSR legacy VP9 + ADX×4, AES จาก catalog, AES จาก runtime capture, ไฟล์ใน Persistent, ไฟล์ plain, Nexus Anima)
+### ตรวจความถูกต้อง
+
+`usm demux` ให้ sha1 ของทุก elementary stream ตรงกับ `tests/python_oracle.py` ทุกไบต์ ใน 6 ไฟล์ตัวอย่าง: HSR legacy VP9 + ADX×4, AES จาก catalog, AES จาก runtime capture, ไฟล์ใน Persistent, ไฟล์ plain และ Nexus Anima
 
 ```powershell
 $env:LAYGU_FFMPEG = "path\to\ffmpeg.exe"
@@ -82,17 +101,20 @@ python viewer\tests\python_oracle.py <file.usm>
 viewer\target\release\usm.exe demux <file.usm> <out_dir> --keys .
 ```
 
-`usm index hsr --keys .` บน install v4.7: 1,236 ไฟล์ — VideoAES 134 (มีคีย์ครบ), legacy 792, plain 310
+`usm index hsr --keys .` กับเกม v4.7 ได้ 1,236 ไฟล์: VideoAES 134 (มีคีย์ครบ), legacy 792, plain 310
 
-## ⚠️ ข้อจำกัดที่รู้อยู่
-- คัตซีน HSR แบบ VideoAES ของแพตช์ใหม่จะขึ้น **ไม่มีคีย์** จนกว่า catalog ออนไลน์จะมีคีย์ หรือจะนำเข้าคีย์เอง
-- Nexus Anima: ชื่อไฟล์เป็น hash (ไม่มีตารางชื่อที่อ่านได้) และยังไม่ทราบว่าแทร็กเสียง 1–4 เป็นภาษาอะไร — ตั้งชื่อแทร็กเองได้ในหน้าตั้งค่า
-- ffmpeg 3.4 รุ่นเก่าใช้ได้ แต่แนะนำรุ่นใหม่กว่า
+## ข้อจำกัด
 
----
+- คัตซีน HSR แบบ VideoAES ของแพตช์ใหม่จะขึ้นว่าไม่มีคีย์ จนกว่า catalog ออนไลน์จะมีคีย์ หรือนำเข้าคีย์เอง
+- Nexus Anima ไม่มีตารางชื่อที่อ่านได้ ข้อมูลที่น่าจะมีชื่อ (asset bundle ทั้ง 430 ไฟล์, `global-metadata.dat`, `VideoDownloadManifest.bin`) ถูกเข้ารหัสทั้งหมด จึงแสดงเป็น hash
+- ยังไม่รู้ว่าแทร็กเสียง 1–4 ของ Nexus Anima เป็นภาษาอะไร ตั้งชื่อเองได้ในหน้าตั้งค่า
+- ไฟล์ HSR ที่ติดตั้งพร้อมกันในครั้งเดียวแยกเวอร์ชันจากเวลาไฟล์ไม่ได้
+- ใช้ ffmpeg 3.4 ได้ แต่แนะนำรุ่นใหม่กว่า
 
-## 📦 เครื่องมือเดิม (Python, legacy)
-โค้ด Python เดิม (`app.py`, `core/`, `tools/`) ยังอยู่ใน repo เป็น reference/oracle สำหรับตรวจความถูกต้อง — รันได้ด้วย `run_app.bat` แต่จะไม่พัฒนาต่อ
+## เครื่องมือ Python เดิม
+
+โค้ด Python (`app.py`, `core/`, `tools/`) ยังอยู่ใน repo ไว้เป็นตัวอ้างอิงสำหรับตรวจความถูกต้อง รันได้ด้วย `run_app.bat` แต่จะไม่พัฒนาต่อ
 
 ## License
+
 [LGPL-3.0](LICENSE)

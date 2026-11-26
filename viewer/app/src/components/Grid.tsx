@@ -12,6 +12,8 @@ const CAPTION_H = 58;
 interface GridProps {
   items: Item[];
   selected: Set<string>;
+  /** Clicks toggle selection instead of opening the player. */
+  selectMode: boolean;
   activeRel: string | null;
   onOpen: (item: Item) => void;
   onToggle: (item: Item, shift: boolean) => void;
@@ -22,7 +24,7 @@ interface GridProps {
  * Row-virtualized card grid: only the rows on screen (plus overscan) exist
  * in the DOM, so scrolling 1,000+ cutscenes stays at display refresh rate.
  */
-export function Grid({ items, selected, activeRel, onOpen, onToggle, onVisible }: GridProps) {
+export function Grid({ items, selected, selectMode, activeRel, onOpen, onToggle, onVisible }: GridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
 
@@ -89,7 +91,7 @@ export function Grid({ items, selected, activeRel, onOpen, onToggle, onVisible }
                   width={cardW}
                   selected={selected.has(it.rel)}
                   active={activeRel === it.rel}
-                  anySelected={selected.size > 0}
+                  anySelected={selectMode}
                   onOpen={onOpen}
                   onToggle={onToggle}
                 />
@@ -176,7 +178,9 @@ const Card = memo(function Card({ item, width, selected, active, anySelected, on
             }}
             className={cn(
               'pointer-events-auto flex h-5 w-5 items-center justify-center rounded-md border transition-opacity',
-              selected ? 'border-accent bg-accent text-black opacity-100' : 'border-white/40 bg-black/40 opacity-0 group-hover:opacity-100',
+              selected
+                ? 'border-accent bg-accent text-black opacity-100'
+                : cn('border-white/40 bg-black/40', anySelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'),
             )}
           >
             {selected && <Check size={13} strokeWidth={3} />}

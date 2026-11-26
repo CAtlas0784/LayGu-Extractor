@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { open } from '@tauri-apps/plugin-dialog';
-import { Clapperboard, Download, Eye, Loader2, RefreshCw, Search, Settings as SettingsIcon, Sparkles, X } from 'lucide-react';
+import { CheckCheck, Clapperboard, Download, Eye, FolderOpen, Loader2, SquareCheck, RefreshCw, Search, Settings as SettingsIcon, Sparkles, X } from 'lucide-react';
 import {
   api,
   compareVersions,
@@ -17,6 +16,7 @@ import { I18nProvider, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { Grid } from '@/components/Grid';
 import { Player } from '@/components/Player';
+import { ExportDialog } from '@/components/ExportDialog';
 import { SettingsView } from '@/components/SettingsView';
 
 type Page = 'library' | 'settings';
@@ -55,6 +55,8 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [active, setActive] = useState<Item | null>(null);
   const [exportState, setExportState] = useState<ExportProgress | null>(null);
+  const [exportList, setExportList] = useState<Item[] | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const lastClicked = useRef<string | null>(null);
   const gameRef = useRef(game);
@@ -121,8 +123,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
       on<ExportProgress>('export-progress', (p) => {
         setExportState(p);
         if (p.finished) {
-          toast(`${t.export}: ${p.ok}/${p.total} ${t.done}${p.failed.length ? ` · ${p.failed.length} ${t.failed}` : ''}`, p.failed.length ? 'bad' : 'ok');
-          setTimeout(() => setExportState(null), 1500);
+          if (p.failed.length) toast(`${t.export}: ${p.failed.length} ${t.failed} — ${p.failed[0]}`, 'bad');
         }
       }),
     ];
@@ -195,20 +196,33 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
     }
   };
 
-  const doExport = async (list: Item[]) => {
-    const dir = (await open({ directory: true, defaultPath: settings.export_dir ?? undefined })) as string | null;
-    if (!dir) return;
-    if (dir !== settings.export_dir) {
-      const next = { ...settings, export_dir: dir };
-      setSettings(next);
-      api.saveSettings(next);
-    }
+  // a selection belongs to one game's library
+  useEffect(() => {
+    setSelected(new Set());
+    setSelectMode(false);
+  }, [game]);
+
+  const updateSettings = (next: Settings) => {
+    setSettings(next);
+    api.saveSettings(next);
+  };
+
+  const doExport = (list: Item[]) => setExportList(list);
+
+  const startExport = async () => {
+    if (!exportList || !settings.export_dir) return;
+    const rels = exportList.map((i) => i.rel);
+    setExportList(null);
+    setSelected(new Set());
+    setSelectMode(false);
     try {
-      await api.exportItems(game, list.map((i) => i.rel), dir, 'mp4');
+      await api.exportItems(game, rels, settings.export_dir, settings.export_format, settings.export_skip_existing);
     } catch (e) {
       toast(String(e), 'bad');
     }
   };
+
+  const selecting = selectMode || selected.size > 0;
 
   const step = (d: number) => {
     if (!active) return;
@@ -335,22 +349,50 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
                     ['size', t.sortSize],
                   ]}
                 />
-                {selected.size > 0 && (
-                  <div className="ml-auto flex items-center gap-2">
-                    <span className="text-xs text-fg-2">
-                      {selected.size} {t.selected}
-                    </span>
-                    <button onClick={() => setSelected(new Set())} className="rounded-lg bg-hover px-3 py-1.5 text-xs text-fg-2 hover:text-fg">
-                      {t.clear}
-                    </button>
-                    <button
-                      onClick={() => doExport(items.filter((i) => selected.has(i.rel)))}
-                      className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-black"
-                    >
-                      <Download size={13} /> {t.exportSelected}
-                    </button>
-                  </div>
-                )}
+                <div className="ml-auto flex items-center gap-2">
+                  {selecting && (
+                    <>
+                      <span className="text-xs tabular-nums text-fg-2">
+                        {selected.size} {t.selected}
+                      </span>
+                      <button
+                        onClick={() => setSelected(new Set(visible.map((i) => i.rel)))}
+                        className="flex items-center gap-1.5 rounded-lg bg-white/5 px-3 py-1.5 text-xs text-fg-2 hover:text-fg"
+                      >
+                        <CheckCheck size={13} /> {t.selectAll}
+                      </button>
+                      <button
+                        onClick={() => setSelected(new Set(visible.filter((i) => i.is_new).map((i) => i.rel)))}
+                        className="flex items-center gap-1.5 rounded-lg bg-white/5 px-3 py-1.5 text-xs text-fg-2 hover:text-fg"
+                      >
+                        <Sparkles size={13} /> {t.selectNew}
+                      </button>
+                      {selected.size > 0 && (
+                        <button
+                          onClick={() => doExport(items.filter((i) => selected.has(i.rel)))}
+                          className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-black hover:bg-white/90"
+                        >
+                          <Download size={13} /> {t.exportSelected}
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <button
+                    onClick={() => {
+                      if (selecting) {
+                        setSelected(new Set());
+                        setSelectMode(false);
+                      } else setSelectMode(true);
+                    }}
+                    title={t.selectHint}
+                    className={cn(
+                      'flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs transition-colors',
+                      selecting ? 'bg-hover text-fg' : 'bg-white/5 text-fg-2 hover:text-fg',
+                    )}
+                  >
+                    {selecting ? <X size={13} /> : <SquareCheck size={13} />} {selecting ? t.cancel : t.selectMode}
+                  </button>
+                </div>
               </div>
             </header>
 
@@ -362,7 +404,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
                   <div className="text-sm">{t.emptyBody}</div>
                 </div>
               ) : (
-                <Grid items={visible} selected={selected} activeRel={active?.rel ?? null} onOpen={setActive} onToggle={onToggle} onVisible={onVisible} />
+                <Grid items={visible} selected={selected} selectMode={selecting} activeRel={active?.rel ?? null} onOpen={setActive} onToggle={onToggle} onVisible={onVisible} />
               )}
             </div>
           </>
@@ -385,7 +427,35 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
               <div className="h-full bg-accent transition-[width]" style={{ width: `${(exportState.done / Math.max(1, exportState.total)) * 100}%` }} />
             </div>
             {exportState.current && <div className="truncate font-mono text-[11px] text-fg-3">{exportState.current}</div>}
+            {exportState.finished && (
+              <div className="flex items-center gap-2 text-xs text-fg-2">
+                <span>
+                  {exportState.ok} {t.done}
+                  {exportState.skipped > 0 && ` · ${exportState.skipped} ${t.skipped}`}
+                  {exportState.failed.length > 0 && <span className="text-bad"> · {exportState.failed.length} {t.failed}</span>}
+                </span>
+                <button
+                  onClick={() => api.reveal(exportState.out_dir)}
+                  className="ml-auto flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1 hover:text-fg"
+                >
+                  <FolderOpen size={13} /> {t.openFolder}
+                </button>
+                <button onClick={() => setExportState(null)} className="rounded-lg p-1 text-fg-3 hover:text-fg" aria-label={t.close}>
+                  <X size={14} />
+                </button>
+              </div>
+            )}
           </div>
+        )}
+
+        {exportList && (
+          <ExportDialog
+            items={exportList}
+            settings={settings}
+            onChange={updateSettings}
+            onStart={startExport}
+            onClose={() => setExportList(null)}
+          />
         )}
 
         <div className="pointer-events-none absolute right-4 top-4 z-50 flex w-96 flex-col gap-2">
@@ -408,11 +478,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
           game={game}
           item={active}
           preferredChannel={settings.preferred_audio[game] ?? null}
-          onPreferChannel={(ch) => {
-            const next = { ...settings, preferred_audio: { ...settings.preferred_audio, [game]: ch } };
-            setSettings(next);
-            api.saveSettings(next);
-          }}
+          onPreferChannel={(ch) => updateSettings({ ...settings, preferred_audio: { ...settings.preferred_audio, [game]: ch } })}
           onClose={() => setActive(null)}
           onExport={doExport}
           onPrev={() => step(-1)}
