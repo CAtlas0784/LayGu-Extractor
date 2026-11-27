@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Download, FolderOpen, X } from 'lucide-react';
 import { type Settings } from '@/lib/api';
@@ -18,13 +18,15 @@ interface ExportDialogProps<F extends string> {
   onChange: (s: Settings) => void;
   onStart: () => void;
   onClose: () => void;
+  /** Extra options shown above the export button. */
+  extra?: ReactNode;
 }
 
 /**
  * One place to confirm an export: what goes out, where it lands and how.
  * The folder is remembered, so repeat exports are a single click.
  */
-export function ExportDialog<F extends string>({ names, summary, formats, format, onFormat, settings, onChange, onStart, onClose }: ExportDialogProps<F>) {
+export function ExportDialog<F extends string>({ names, summary, formats, format, onFormat, settings, onChange, onStart, onClose, extra }: ExportDialogProps<F>) {
   const t = useT();
   const dir = settings.export_dir;
 
@@ -88,18 +90,8 @@ export function ExportDialog<F extends string>({ names, summary, formats, format
           </div>
         </section>
 
-        <label className="flex cursor-pointer items-start gap-2.5 text-sm">
-          <input
-            type="checkbox"
-            checked={settings.export_skip_existing}
-            onChange={(e) => onChange({ ...settings, export_skip_existing: e.target.checked })}
-            className="mt-0.5 accent-[var(--color-accent)]"
-          />
-          <span>
-            {t.skipExisting}
-            <span className="block text-xs text-fg-3">{t.skipExistingHint}</span>
-          </span>
-        </label>
+        <Check checked={settings.export_skip_existing} onChange={(v) => onChange({ ...settings, export_skip_existing: v })} label={t.skipExisting} hint={t.skipExistingHint} />
+        {extra}
 
         <button
           onClick={onStart}
@@ -110,5 +102,17 @@ export function ExportDialog<F extends string>({ names, summary, formats, format
         </button>
       </div>
     </div>
+  );
+}
+
+export function Check({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 accent-[var(--color-accent)]" />
+      <span>
+        {label}
+        {hint && <span className="block text-xs text-fg-3">{hint}</span>}
+      </span>
+    </label>
   );
 }

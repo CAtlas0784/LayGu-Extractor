@@ -33,6 +33,11 @@ const MAX_DF: i32 = 96;
 
 /// Decode any audio file vgmstream/ffmpeg understands to 8 kHz mono i16.
 pub fn pcm(input: &Path, tools: &Tools, work: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<i16>> {
+    decode_raw(input, tools, work, 1, SAMPLE_RATE, cancel)
+}
+
+/// Decode to interleaved i16 at `rate` with `channels` channels.
+pub fn decode_raw(input: &Path, tools: &Tools, work: &Path, channels: u32, rate: u32, cancel: &dyn Fn() -> bool) -> Result<Vec<i16>> {
     std::fs::create_dir_all(work)?;
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "a".into());
     let ext = input.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -53,7 +58,7 @@ pub fn pcm(input: &Path, tools: &Tools, work: &Path, cancel: &dyn Fn() -> bool) 
     let mut cmd = Command::new(&tools.ffmpeg);
     cmd.args(["-y", "-nostdin", "-v", "error", "-i"])
         .arg(&wav)
-        .args(["-ac", "1", "-ar", &SAMPLE_RATE.to_string(), "-f", "s16le"])
+        .args(["-ac", &channels.to_string(), "-ar", &rate.to_string(), "-f", "s16le"])
         .arg(&raw);
     let out = run(&mut cmd, cancel)?;
     if wav != input {
@@ -359,4 +364,79 @@ pub fn cutscene_landmarks(
     })();
     let _ = std::fs::remove_dir_all(&dir);
     out
+}
+
+/// Matches that do not overlap in the cutscene, best score first: identical
+/// copies of a track (or rival guesses for one passage) keep only the best.
+pub fn distinct_segments(matches: &[Match]) -> Vec<Match> {
+    let mut sorted = matches.to_vec();
+    sorted.sort_by(|a, b| b.score.cmp(&a.score));
+    let mut keep: Vec<Match> = Vec::new();
+    for m in sorted {
+        let len = (m.until - m.at).max(0.1);
+        let clash = keep.iter().any(|k| (m.until.min(k.until) - m.at.max(k.at)).max(0.0) > 0.5 * len);
+        if !clash {
+            keep.push(m);
+        }
+    }
+    keep.sort_by(|a, b| a.at.total_cmp(&b.at));
+    keep
+}
+
+/// Build a clean "BGM" track for a cutscene: each matched music passage is
+/// placed at the time it plays in the cutscene (48 kHz stereo WAV).
+/// Returns false when there is nothing to place.
+pub fn build_bgm(
+    matches: &[Match],
+    tracks: &[crate::wwise::MusicTrack],
+    tools: &Tools,
+    work: &Path,
+    out_wav: &Path,
+    cancel: &dyn Fn() -> bool,
+) -> Result<bool> {
+    const R: f64 = 48_000.0;
+    // the fingerprint span is trimmed to where peaks agreed; real passages run a little longer
+    const PAD: f64 = 1.0;
+    const FADE: usize = 2400; // 50 ms
+    let segs = distinct_segments(matches);
+    let mut out: Vec<i32> = Vec::new();
+    std::fs::create_dir_all(work)?;
+    for m in &segs {
+        let Some(t) = tracks.iter().find(|t| t.key == m.track) else { continue };
+        let wem = work.join(format!("{}.wem", t.entry.id));
+        std::fs::write(&wem, crate::wwise::read_entry(&t.pck, &t.entry)?)?;
+        let music = decode_raw(&wem, tools, work, 2, 48_000, cancel);
+        let _ = std::fs::remove_file(&wem);
+        let music = music?;
+        let frames = music.len() / 2;
+        let lead = PAD.min(m.at).min(m.track_at);
+        let src0 = ((m.track_at - lead) * R) as usize;
+        let dst0 = ((m.at - lead) * R) as usize;
+        let n = (((m.until - m.at) + lead + PAD) * R) as usize;
+        let n = n.min(frames.saturating_sub(src0));
+        if n == 0 {
+            continue;
+        }
+        if out.len() < (dst0 + n) * 2 {
+            out.resize((dst0 + n) * 2, 0);
+        }
+        for i in 0..n {
+            let fade = (i.min(n - 1 - i) as f32 / FADE as f32).min(1.0);
+            for c in 0..2 {
+                out[(dst0 + i) * 2 + c] += (music[(src0 + i) * 2 + c] as f32 * fade) as i32;
+            }
+        }
+    }
+    if out.is_empty() {
+        return Ok(false);
+    }
+    let raw = out_wav.with_extension("raw");
+    let bytes: Vec<u8> = out.iter().flat_map(|&s| (s.clamp(-32768, 32767) as i16).to_le_bytes()).collect();
+    std::fs::write(&raw, bytes)?;
+    let mut cmd = Command::new(&tools.ffmpeg);
+    cmd.args(["-y", "-nostdin", "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i"]).arg(&raw).arg(out_wav);
+    let r = run(&mut cmd, cancel);
+    let _ = std::fs::remove_file(&raw);
+    r?;
+    Ok(out_wav.is_file())
 }

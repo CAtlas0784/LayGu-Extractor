@@ -111,6 +111,8 @@ export interface Settings {
   export_dir: string | null;
   export_format: 'mp4' | 'mkv';
   export_skip_existing: boolean;
+  export_bgm_track: boolean;
+  export_music_files: boolean;
   auto_music: boolean;
   music_labels: Record<string, string>;
   auto_watch: boolean;
@@ -170,8 +172,16 @@ export const api = {
   requestThumbs: (game: GameSlug, rels: string[]) => invoke<void>('request_thumbs', { game, rels }),
   preparePlay: (game: GameSlug, rel: string, channel: number | null) =>
     invoke<PlayInfo>('prepare_play', { game, rel, channel }),
-  exportItems: (game: GameSlug, rels: string[], outDir: string, format: 'mp4' | 'mkv', skipExisting: boolean) =>
-    invoke<string>('export_items', { game, rels, outDir, format, skipExisting }),
+  exportItems: (
+    game: GameSlug,
+    rels: string[],
+    outDir: string,
+    format: 'mp4' | 'mkv',
+    skipExisting: boolean,
+    includeBgm: boolean,
+    musicFiles: boolean,
+  ) => invoke<string>('export_items', { game, rels, outDir, format, skipExisting, includeBgm, musicFiles }),
+  prepareBgm: (game: GameSlug, rel: string) => invoke<string>('prepare_bgm', { game, rel }),
   cancelJob: (job: string) => invoke<void>('cancel_job', { job }),
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),

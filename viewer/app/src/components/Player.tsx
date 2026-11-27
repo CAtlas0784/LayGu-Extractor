@@ -54,6 +54,74 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
     resumeAt.current = startAt ?? 0;
   }, [item.rel, startAt]);
 
+  // ---- optional clean BGM, played in sync on its own <audio> ----
+  const [bgmOn, setBgmOn] = useState(() => localStorage.getItem('laygu.bgmOnly') === '1');
+  const [bgmVol, setBgmVol] = useState(() => Number(localStorage.getItem('laygu.bgmVol') ?? '0.8'));
+  const [bgmSrc, setBgmSrc] = useState<string | null>(null);
+  const [bgmBusy, setBgmBusy] = useState(false);
+  const [bgmErr, setBgmErr] = useState<string | null>(null);
+  const bgmRef = useRef<HTMLAudioElement>(null);
+  const hasMusic = item.music.length > 0;
+
+  useEffect(() => {
+    localStorage.setItem('laygu.bgmOnly', bgmOn ? '1' : '0');
+  }, [bgmOn]);
+  useEffect(() => {
+    localStorage.setItem('laygu.bgmVol', String(bgmVol));
+    if (bgmRef.current) bgmRef.current.volume = bgmVol;
+  }, [bgmVol, bgmSrc]);
+
+  useEffect(() => {
+    setBgmSrc(null);
+    setBgmErr(null);
+    if (!bgmOn || !hasMusic) return;
+    let alive = true;
+    setBgmBusy(true);
+    api
+      .prepareBgm(game, item.rel)
+      .then((p) => alive && setBgmSrc(p))
+      .catch((e) => alive && setBgmErr(String(e)))
+      .finally(() => alive && setBgmBusy(false));
+    return () => {
+      alive = false;
+    };
+  }, [game, item.rel, bgmOn, hasMusic]);
+
+  // follow the video: play/pause/seek/speed, and correct drift
+  useEffect(() => {
+    const v = videoRef.current;
+    const a = bgmRef.current;
+    if (!v || !a || !bgmSrc) return;
+    const align = () => {
+      if (Math.abs(a.currentTime - v.currentTime) > 0.15) a.currentTime = v.currentTime;
+    };
+    const onPlay = () => {
+      align();
+      a.play().catch(() => {});
+    };
+    const onPause = () => a.pause();
+    const onRate = () => (a.playbackRate = v.playbackRate);
+    const evs: [string, () => void][] = [
+      ['play', onPlay],
+      ['playing', onPlay],
+      ['pause', onPause],
+      ['waiting', onPause],
+      ['seeked', align],
+      ['timeupdate', align],
+      ['ratechange', onRate],
+    ];
+    evs.forEach(([e, f]) => v.addEventListener(e, f));
+    a.volume = bgmVol;
+    v.muted = true;
+    if (!v.paused) onPlay();
+    return () => {
+      evs.forEach(([e, f]) => v.removeEventListener(e, f));
+      a.pause();
+      v.muted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bgmSrc, play?.path]);
+
   const seek = (sec: number) => {
     const v = videoRef.current;
     if (!v) return;
@@ -159,6 +227,32 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
                 </div>
               )}
             </section>
+            {hasMusic && (
+              <section className="-mt-2 flex flex-col gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-[13px]" title={t.bgmHint}>
+                  <input type="checkbox" checked={bgmOn} onChange={(e) => setBgmOn(e.target.checked)} className="accent-[var(--color-accent)]" />
+                  <Music2 size={13} className="text-accent" />
+                  {t.bgm}
+                  {bgmBusy && <Loader2 size={12} className="animate-spin text-fg-3" />}
+                </label>
+                {bgmOn && bgmSrc && (
+                  <label className="flex items-center gap-2 pl-6 text-[11px] text-fg-3">
+                    {t.bgmVolume}
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={bgmVol}
+                      onChange={(e) => setBgmVol(Number(e.target.value))}
+                      className="h-1 flex-1 accent-[var(--color-accent)]"
+                    />
+                  </label>
+                )}
+                {bgmErr && <div className="break-all pl-6 text-[11px] text-bad">{bgmErr}</div>}
+                {bgmSrc && <audio ref={bgmRef} src={fileUrl(bgmSrc)} preload="auto" />}
+              </section>
+            )}
             <section>
               <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-3">{t.musicInCutscene}</h3>
               {item.music.length > 0 ? (

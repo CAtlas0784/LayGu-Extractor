@@ -385,3 +385,48 @@ pub fn export(st: &AppState, id: GameId, key: &str, out_dir: &Path, format: &str
     }
     Ok(Some(out))
 }
+
+/// Audio "channel" number the UI uses for the clean BGM track.
+pub const BGM_CHANNEL: u8 = 255;
+
+/// Build the clean BGM track of a cutscene into `out_wav` (None = no music found).
+pub fn bgm_track(st: &AppState, id: GameId, rel: &str, work: &Path, out_wav: &Path, cancel: &dyn Fn() -> bool) -> Result<Option<(PathBuf, media::AudioOut)>> {
+    let matches = for_cutscene(&load_links(st, id), rel);
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    let tracks = tracks(st, id);
+    if !fingerprint::build_bgm(&matches, &tracks, &st.tools(), work, out_wav, cancel)? {
+        return Ok(None);
+    }
+    Ok(Some((out_wav.to_path_buf(), media::AudioOut { channel: BGM_CHANNEL, lang: "zxx".into(), title: "BGM".into() })))
+}
+
+/// Save the clean music heard in a cutscene next to its exported video.
+/// Returns how many files were written.
+pub fn export_cutscene_music(st: &AppState, id: GameId, rel: &str, stem: &str, out_dir: &Path, skip_existing: bool, cancel: &dyn Fn() -> bool) -> Result<usize> {
+    let matches = fingerprint::distinct_segments(&for_cutscene(&load_links(st, id), rel));
+    let tracks = tracks(st, id);
+    let labels = st.settings.read().music_labels.clone();
+    let tools = st.tools();
+    let mut n = 0;
+    for m in matches {
+        let Some(t) = tracks.iter().find(|t| t.key == m.track) else { continue };
+        let name = labels.get(&label_key(id, &t.key)).map(|l| safe(l)).unwrap_or_else(|| format!("BGM {}", t.entry.id));
+        let out = out_dir.join(format!("{stem} - {name}.flac"));
+        if skip_existing && out.is_file() {
+            continue;
+        }
+        let wav = out.with_extension("tmp.wav");
+        decode_wav(t, &tools, &wav, cancel)?;
+        let part = out.with_extension("part.flac");
+        let mut cmd = Command::new(&tools.ffmpeg);
+        cmd.args(["-y", "-nostdin", "-v", "error", "-i"]).arg(&wav).args(["-c:a", "flac"]).arg(&part);
+        let r = media::run(&mut cmd, cancel);
+        let _ = std::fs::remove_file(&wav);
+        r?;
+        std::fs::rename(&part, &out)?;
+        n += 1;
+    }
+    Ok(n)
+}

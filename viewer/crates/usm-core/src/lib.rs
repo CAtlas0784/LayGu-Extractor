@@ -7,5 +7,6 @@ pub mod games;
 pub mod keys;
 pub mod library;
 pub mod media;
+pub mod separate;
 pub mod usm;
 pub mod wwise;

@@ -21,7 +21,7 @@ import { I18nProvider, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { Grid } from '@/components/Grid';
 import { Player } from '@/components/Player';
-import { ExportDialog } from '@/components/ExportDialog';
+import { Check, ExportDialog } from '@/components/ExportDialog';
 import { MusicView } from '@/components/MusicView';
 import { SettingsView } from '@/components/SettingsView';
 
@@ -248,7 +248,15 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
     setSelected(new Set());
     setSelectMode(false);
     try {
-      await api.exportItems(game, rels, settings.export_dir, settings.export_format, settings.export_skip_existing);
+      await api.exportItems(
+        game,
+        rels,
+        settings.export_dir,
+        settings.export_format,
+        settings.export_skip_existing,
+        settings.export_bgm_track,
+        settings.export_music_files,
+      );
     } catch (e) {
       toast(String(e), 'bad');
     }
@@ -565,6 +573,24 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
             onChange={updateSettings}
             onStart={startExport}
             onClose={() => setExportList(null)}
+            extra={
+              exportList.some((i) => i.music.length > 0) && (
+                <>
+                  <Check
+                    checked={settings.export_bgm_track}
+                    onChange={(v) => updateSettings({ ...settings, export_bgm_track: v })}
+                    label={t.exportBgm}
+                    hint={`${t.exportBgmHint} (${exportList.filter((i) => i.music.length > 0).length}/${exportList.length})`}
+                  />
+                  <Check
+                    checked={settings.export_music_files}
+                    onChange={(v) => updateSettings({ ...settings, export_music_files: v })}
+                    label={t.exportMusicFiles}
+                    hint={t.exportMusicFilesHint}
+                  />
+                </>
+              )
+            }
           />
         )}
 

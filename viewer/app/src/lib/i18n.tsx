@@ -99,6 +99,13 @@ const TH = {
   noTracks: 'ไม่พบไฟล์เพลงของเกมนี้',
   autoMusic: 'วิเคราะห์เพลงในคัตซีนอัตโนมัติหลังสแกน',
   trackAt: 'ช่วงในเพลง',
+  bgm: 'ฟังเพลงล้วน (BGM)',
+  bgmHint: 'ปิดเสียงเดิมของวิดีโอ (ซึ่งมีเพลงมิกซ์อยู่แล้ว) แล้วเล่นเพลงต้นฉบับที่ตรงกับคัตซีนนี้แทน',
+  bgmVolume: 'เสียงเพลง',
+  exportBgm: 'เพิ่มแทร็กเสียง BGM (เพลงล้วน) ในวิดีโอ',
+  exportBgmHint: 'เฉพาะคัตซีนที่พบเพลง',
+  exportMusicFiles: 'บันทึกไฟล์เพลงแยก (FLAC)',
+  exportMusicFilesHint: 'ไฟล์เพลงที่ใช้ในคัตซีน วางข้างวิดีโอ',
 };
 
 const EN: typeof TH = {
@@ -199,6 +206,13 @@ const EN: typeof TH = {
   noTracks: 'No music packages found for this game',
   autoMusic: 'Analyse cutscene music automatically after a scan',
   trackAt: 'Track position',
+  bgm: 'Music only (BGM)',
+  bgmHint: "Mutes the video's own audio (it already has the music mixed in) and plays the clean matched tracks instead",
+  bgmVolume: 'Music volume',
+  exportBgm: 'Add a BGM audio track (music only) to the video',
+  exportBgmHint: 'Only for cutscenes with matched music',
+  exportMusicFiles: 'Save the music as separate files (FLAC)',
+  exportMusicFilesHint: 'The tracks used in the cutscene, next to the video',
 };
 
 export type Dict = typeof TH;

@@ -251,6 +251,53 @@ fn main() -> Result<()> {
             });
             println!("{} cutscenes, {} without audio, {} matches >= {min}", files.len(), silent, hits);
         }
+        Some("voice-test") => {
+            // usm voice-test <game> <file.usm> <index.fp> <out_dir> --keys DIR
+            use usm_core::{fingerprint, separate};
+            let id = parse_game(pos.get(1).context("game")?)?;
+            let p = PathBuf::from(pos.get(2).context("usm")?);
+            let idx = fingerprint::Index::load(Path::new(pos.get(3).context("index")?))?;
+            let out = PathBuf::from(pos.get(4).context("out dir")?);
+            std::fs::create_dir_all(&out)?;
+            let inst = games::detect(id, None).context("game not found")?;
+            let stem = usm_core::keys::stem_of(&p.to_string_lossy()).to_string();
+            let ks = KeyStore::load(key_dirs);
+            let tools = tools();
+            let work = std::env::temp_dir().join("laygu-voice");
+            let q = fingerprint::cutscene_landmarks(&p, &stem, &ks, &tools, &work, &|| false)?;
+            let matches = q.first().map(|(_, q)| idx.search(q, 60)).unwrap_or_default();
+            // original audio of the first track
+            let plan = media::plan(&p, &stem, &ks, &tools)?;
+            let dem = usm::demux_to_dir(&p, &work, &stem, &plan.dec, usm::DemuxOptions { max_video_packets: Some(0), skip_audio: false }, &|| false)?;
+            let wav = media::decode_audio(dem.audio.first().context("no audio")?, plan.hca_key, &tools, &|| false)?;
+            let mut mix = separate::split(&fingerprint::decode_raw(&wav, &tools, &work, 2, 48000, &|| false)?);
+            let orig = mix.clone();
+            let tracks = usm_core::wwise::scan_music(id, &inst.data_dir);
+            let r = separate::RATE as f64;
+            for m in &matches {
+                let t = tracks.iter().find(|t| t.key == m.track).context("track")?;
+                let wem = work.join(format!("{}.wem", t.entry.id));
+                std::fs::write(&wem, usm_core::wwise::read_entry(&t.pck, &t.entry)?)?;
+                let music = separate::split(&fingerprint::decode_raw(&wem, &tools, &work, 2, 48000, &|| false)?);
+                let at = (m.at * r) as usize;
+                let len = (((m.until - m.at).min(20.0)) * r) as usize;
+                let guess = ((m.track_at - m.at) * r) as i64;
+                let Some(lag) = separate::fine_lag(&mix, &music, at, len, guess, (0.3 * r) as usize) else { continue };
+                let from = (at as f64 - 2.0 * r).max(0.0) as usize;
+                let to = ((m.until + 2.0) * r) as usize;
+                let ratio = if std::env::var("LAYGU_SPECTRAL").is_ok() { separate::subtract_spectral(&mut mix, &music, lag, from, to, 1.5) } else { separate::subtract(&mut mix, &music, lag, from, to) };
+                println!("{:<36} score {:>4}  {:>6.1}-{:>6.1}s  lag {:+.4}s (guess {:+.4})  removed {:.1} dB", m.track, m.score, m.at, m.until, lag as f64 / r, guess as f64 / r, -10.0 * ratio.log10());
+            }
+            for (name, data) in [("original", &orig), ("voice", &mix)] {
+                let raw = out.join(format!("{stem}_{name}.raw"));
+                std::fs::write(&raw, separate::join(data).iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>())?;
+                let mut cmd = std::process::Command::new(&tools.ffmpeg);
+                cmd.args(["-y", "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i"]).arg(&raw).arg(out.join(format!("{stem}_{name}.wav")));
+                media::run(&mut cmd, &|| false)?;
+                let _ = std::fs::remove_file(raw);
+            }
+            let _ = std::fs::remove_dir_all(&work);
+        }
         Some("music-query") => {
             // usm music-query <audio file> <index.fp> [start_s] [len_s]  (pipeline self-check)
             let p = PathBuf::from(pos.get(1).context("audio")?);

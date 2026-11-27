@@ -32,6 +32,10 @@ pub struct Settings {
     pub export_format: String,
     /// Leave files that already exist in the export folder untouched.
     pub export_skip_existing: bool,
+    /// Add the clean BGM track (matched music) to exported videos.
+    pub export_bgm_track: bool,
+    /// Also save each cutscene's matched music as FLAC next to the video.
+    pub export_music_files: bool,
     /// Analyse music <-> cutscene links in the background after each scan.
     pub auto_music: bool,
     /// "<game>:<track key>" -> name given by the user
@@ -54,6 +58,8 @@ impl Default for Settings {
             export_dir: None,
             export_format: "mp4".into(),
             export_skip_existing: true,
+            export_bgm_track: true,
+            export_music_files: false,
             auto_music: true,
             music_labels: HashMap::new(),
             auto_watch: true,

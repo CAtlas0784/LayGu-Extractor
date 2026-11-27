@@ -139,8 +139,8 @@ async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>
         let plan = media::plan(&f.path, &f.stem, &keys, &tools).map_err(err)?;
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
-        let chans: Vec<u8> = ch.into_iter().collect();
         let cancel = flag_fn(&flag);
+        let chans: Vec<u8> = ch.into_iter().collect();
         media::render(&f.path, &f.stem, &plan, &tools, &out, Container::Preview, Some(&chans), &label_fn, &cancel).map_err(err)?;
         st.prune_cache();
         Ok(PlayInfo { path: out.to_string_lossy().into_owned(), codec: ext.into(), plan: plan.label, channel: ch, cached: false })
@@ -164,7 +164,7 @@ struct ExportProgress {
 }
 
 #[tauri::command]
-fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String, skip_existing: bool) -> Result<String, String> {
+fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String, skip_existing: bool, include_bgm: bool, music_files: bool) -> Result<String, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
     let (job, flag) = st.new_job();
@@ -188,12 +188,19 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
             let r = (|| -> anyhow::Result<bool> {
                 let f = st.find_file(id, rel).ok_or_else(|| anyhow::anyhow!("not in library"))?;
                 let out = Path::new(&out_dir).join(format!("{}.{ext}", f.stem));
+                if music_files {
+                    music::export_cutscene_music(&st, id, rel, &f.stem, Path::new(&out_dir), skip_existing, &cancel)?;
+                }
                 if skip_existing && out.is_file() {
                     return Ok(false);
                 }
                 let keys = st.keys.read().clone();
                 let plan = media::plan(&f.path, &f.stem, &keys, &tools)?;
-                media::render(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &cancel)?;
+                let work = st.data_dir.join("music").join("work").join(format!("export-{}", id.slug()));
+                let extra: Vec<_> = if include_bgm { music::bgm_track(&st, id, rel, &work, &work.join("bgm.wav"), &cancel)?.into_iter().collect() } else { vec![] };
+                let r = media::render_with(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &extra, &cancel);
+                let _ = std::fs::remove_dir_all(&work);
+                r?;
                 Ok(true)
             })();
             match r {
@@ -239,6 +246,37 @@ async fn prepare_music(st: St<'_>, game: String, key: String) -> Result<String, 
         let p = music::prepare(&st, id, &key).map_err(err)?;
         st.prune_cache();
         Ok(p.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Clean BGM of a cutscene as an audio file, played in sync with the preview.
+#[tauri::command]
+async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = st.find_file(id, &rel).ok_or("file not in library (rescan)")?;
+        let out = st.cache_path(id, &f, Some(music::BGM_CHANNEL), "webm");
+        if out.is_file() {
+            return Ok(out.to_string_lossy().into_owned());
+        }
+        let work = st.data_dir.join("music").join("work").join(format!("play-{}", id.slug()));
+        let r = (|| -> Result<(), String> {
+            let (wav, _) = music::bgm_track(&st, id, &rel, &work, &work.join("bgm.wav"), &|| false).map_err(err)?.ok_or("no music found for this cutscene")?;
+            let tools = st.tools();
+            std::fs::create_dir_all(out.parent().unwrap()).map_err(err)?;
+            let part = out.with_extension("part.webm");
+            let mut cmd = std::process::Command::new(&tools.ffmpeg);
+            cmd.args(["-y", "-nostdin", "-v", "error", "-i"]).arg(&wav).args(["-c:a", "libopus", "-b:a", "160k"]).arg(&part);
+            media::run(&mut cmd, &|| false).map_err(err)?;
+            std::fs::rename(&part, &out).map_err(err)
+        })();
+        let _ = std::fs::remove_dir_all(&work);
+        r?;
+        st.prune_cache();
+        Ok(out.to_string_lossy().into_owned())
     })
     .await
     .map_err(err)?
@@ -516,6 +554,7 @@ fn main() {
             analyze_music,
             prepare_music,
             set_music_label,
+            prepare_bgm,
             export_music
         ])
         .run(tauri::generate_context!())
