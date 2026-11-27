@@ -4,13 +4,17 @@ import json
 import time
 from typing import Callable, Optional
 
-def get_base_dir() -> str:
-    """Return the root directory of ananta_asset_extractor."""
+def get_code_dir() -> str:
+    """Return the legacy/ folder that holds this Python tool and its config.json."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def get_base_dir() -> str:
+    """Return the repository root (assets/, output/ live there)."""
+    return os.path.dirname(get_code_dir())
 
 def load_config() -> dict:
     """Load config.json from root directory with fallbacks."""
-    base = get_base_dir()
+    base = get_code_dir()
     cfg_path = os.path.join(base, "config.json")
     if os.path.exists(cfg_path):
         try:
@@ -22,7 +26,7 @@ def load_config() -> dict:
 
 def save_config(cfg: dict):
     """Save configuration dictionary to config.json."""
-    base = get_base_dir()
+    base = get_code_dir()
     cfg_path = os.path.join(base, "config.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2, ensure_ascii=False)

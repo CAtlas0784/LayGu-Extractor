@@ -154,7 +154,7 @@ impl KeyStore {
                 }
             }
         }
-        for p in first_existing(&dirs, &["keys_latest.json"]) {
+        for p in first_existing(&dirs, &["keys_latest.json", "assets/keys_latest.json"]) {
             if let Some(v) = read_json(&p) {
                 if let Some(Value::Object(km)) = v.pointer("/StarRail/KeyMap") {
                     for (ver, entries) in km {

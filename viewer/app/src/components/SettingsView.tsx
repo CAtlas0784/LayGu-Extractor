@@ -192,6 +192,7 @@ export function SettingsView({ games, settings, onSaved, toast }: Props) {
         <Section title={t.watching}>
           <Toggle checked={s.auto_watch} onChange={(v) => setS({ ...s, auto_watch: v })} label={t.autoWatch} />
           <Toggle checked={s.prefetch_thumbs} onChange={(v) => setS({ ...s, prefetch_thumbs: v })} label={t.prefetch} />
+          <Toggle checked={s.auto_music} onChange={(v) => setS({ ...s, auto_music: v })} label={t.autoMusic} />
           <label className="flex items-center gap-3 text-sm text-fg-2">
             {t.cacheLimit}
             <input

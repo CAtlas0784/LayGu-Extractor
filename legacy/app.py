@@ -10,12 +10,17 @@ Supports:
 import os
 import sys
 import json
+import csv
+import queue
 import time
 import shutil
 import threading
 import subprocess
 import customtkinter as ctk
-from tkinter import filedialog, messagebox
+from PIL import Image, ImageTk
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
 from typing import Optional, List, Dict, Any
 
 from core.utils import load_config, save_config, resolve_path, format_size, ProgressLogger, InterruptedJobError
@@ -24,10 +29,73 @@ from core.audio_extractor import AudioExtractor
 from core.model_extractor import ModelExtractor
 from core.datamine_extractor import DatamineExtractor
 from core.cutscene_syncer import CutsceneCatalog, CutscenePlayerEngine, CutsceneMetadata
+from core.hsr_cutscenes import export_hsr_videos, load_hsr_baseline, save_hsr_baseline, scan_hsr_videos
+from core.hsr_export_validation import load_records, probe_output, record_key, save_records
+from core.hsr_key_resolver import HsrKeyResolver
+from core.hsr_thumbs import (
+    ensure_thumbnail, format_duration, load_probe_cache, probe_cache_key,
+    probe_media, save_probe_cache, thumb_key, thumb_path,
+)
+
+
+class HsrJobLogger(ProgressLogger):
+    """Tees job output into the main log while capturing per-file HSR errors so
+    the gallery can show them next to the affected cutscene."""
+
+    def __init__(self, base: ProgressLogger):
+        super().__init__(callback=base.callback)
+        self._base = base
+        self.errors: Dict[str, str] = {}
+
+    def log(self, message: str, progress: float = -1.0):
+        self._base.log(message, progress)
+        if message.startswith("[HSR ERROR] "):
+            relative, _, detail = message[len("[HSR ERROR] "):].partition(": ")
+            self.errors[relative.strip()] = detail.strip() or "export failed"
+
+    def register_process(self, proc):
+        self._base.register_process(proc)
+
+    def unregister_process(self, proc):
+        self._base.unregister_process(proc)
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._base.is_cancelled
+
+    def cancel(self):
+        self._base.cancel()
+
+    def check_cancelled(self):
+        self._base.check_cancelled()
 
 # Set modern dark appearance
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
+
+
+def describe_media_info(data: dict) -> str:
+    """Summarize an ffprobe result into one human-readable line."""
+    streams = data.get("streams", [])
+    duration = data.get("format", {}).get("duration")
+    parts = []
+    for stream in streams:
+        kind = stream.get("codec_type")
+        if kind == "video":
+            parts.append(f"video {stream.get('codec_name')} {stream.get('width')}x{stream.get('height')}"
+                         f" @ {stream.get('avg_frame_rate', '?')} fps")
+        elif kind == "audio":
+            language = (stream.get("tags") or {}).get("language", "und")
+            parts.append(f"audio {stream.get('codec_name')} {stream.get('channels')}ch"
+                         f" {stream.get('sample_rate', '?')} Hz [{language}]")
+    if duration:
+        try:
+            minutes, seconds = divmod(float(duration), 60)
+            parts.append(f"duration {int(minutes)}m{seconds:.1f}s")
+        except (TypeError, ValueError):
+            pass
+    return " | ".join(parts) if parts else "no streams found"
+
 
 class PurgeConfirmModal(ctk.CTkToplevel):
     """Modal dialog displaying safety guarantees, itemized breakdown of extracted assets, and selective deletion options."""
@@ -262,6 +330,7 @@ class InfiniteLayguApp(ctk.CTk):
         self._build_audio_tab()
         self._build_datamine_tab()
         self._build_watcher_tab()
+        self._build_hsr_tab(self.tabview.add(" HSR Cutscenes "))
 
         # 3. Bottom Console & Progress Bar
         bottom = ctk.CTkFrame(self, height=160, corner_radius=12, fg_color=("#1e2029", "#181920"))
@@ -393,6 +462,877 @@ class InfiniteLayguApp(ctk.CTk):
     # =========================================================================
     # TAB 2: CUTSCENE PLAYER & ASSET INSPECTOR
     # =========================================================================
+    # =========================================================================
+    # TAB 2: CUTSCENE PLAYER & ASSET INSPECTOR — HSR cutscene gallery
+    # =========================================================================
+
+    # Local palette: deep-navy surfaces so cutscene frames stay the brightest
+    # element; muted gold is reserved for selection and the primary action.
+    HSR_BG = "#0B0E14"
+    HSR_CARD = "#12161F"
+    HSR_CARD_HOVER = "#1A2029"
+    HSR_BORDER = "#232A36"
+    HSR_GOLD = "#D4B570"
+    HSR_TEXT = "#E8E6E3"
+    HSR_MUTED = "#8E9AAB"
+    HSR_OK = "#7BD8A6"
+    HSR_WARN = "#E0B060"
+    HSR_DANGER = "#E37B7B"
+
+    def _build_hsr_tab(self, tab):
+        self.hsr_items = []
+        self.hsr_filtered = []
+        self.hsr_query = ctk.StringVar()
+        self.hsr_category = ctk.StringVar(value="All")
+        self.hsr_status_filter = ctk.StringVar(value="Any status")
+        self.hsr_update = ctk.StringVar(value="All")
+        self.hsr_baseline = None
+        self.hsr_status = ctk.StringVar(value="Scan your HSR installation to index local videos.")
+        self.hsr_counts = ctk.StringVar(value="")
+        self.hsr_resolver = HsrKeyResolver()
+        self.hsr_validation = {}
+        self.hsr_selected_rel = None
+        self.hsr_export_errors: Dict[str, str] = {}
+        self._thumb_images: Dict[str, ImageTk.PhotoImage] = {}
+        self._thumb_queue: "queue.Queue[tuple]" = queue.Queue()
+        self._thumb_inflight: set = set()
+        self._probe_cache: Dict[str, dict] = {}
+        self._probe_queue: "queue.Queue[tuple]" = queue.Queue()
+        self._probe_inflight: set = set()
+        self._probe_new = 0
+        self._gallery_slots: Dict[int, object] = {}
+        self._slot_by_rel: Dict[str, int] = {}
+        self._gallery_render_pending = False
+        self._detail_photo = None
+        self._shutting_down = False
+
+        self._start_hsr_workers()
+
+        # ---- toolbar ----
+        controls = ctk.CTkFrame(tab, fg_color="transparent")
+        controls.pack(fill="x", padx=8, pady=(8, 4))
+        ctk.CTkButton(controls, text="Scan HSR folder", width=130,
+                      command=self._scan_hsr_folder).pack(side="left", padx=(0, 8))
+        self.hsr_search_entry = ctk.CTkEntry(controls, textvariable=self.hsr_query,
+                                             placeholder_text="Search filename or path")
+        self.hsr_search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkOptionMenu(controls, width=110, values=["All", "Cutscene", "Guide", "Other video"],
+                          variable=self.hsr_category,
+                          command=lambda _: self._apply_hsr_filters()).pack(side="left", padx=(0, 8))
+        ctk.CTkOptionMenu(controls, width=170,
+                          values=["Any status", "Ready to Export", "Exported", "Missing Key",
+                                  "Invalid Key", "Unsupported Format", "Decode Failed"],
+                          variable=self.hsr_status_filter,
+                          command=lambda _: self._apply_hsr_filters()).pack(side="left", padx=(0, 8))
+        ctk.CTkOptionMenu(controls, width=118, values=["All", "New", "Changed", "Unchanged"],
+                          variable=self.hsr_update,
+                          command=lambda _: self._apply_hsr_filters()).pack(side="left")
+        ctk.CTkButton(controls, text="Save update baseline", width=150,
+                      command=self._save_hsr_baseline).pack(side="left", padx=(8, 0))
+        ctk.CTkButton(controls, text="Import keys…", width=110,
+                      command=self._import_hsr_keys).pack(side="left", padx=(8, 0))
+        ctk.CTkButton(controls, text="Key report", width=96,
+                      command=self._write_hsr_missing_report).pack(side="left", padx=(8, 0))
+
+        counter = ctk.CTkLabel(tab, textvariable=self.hsr_counts, anchor="w",
+                               font=ctk.CTkFont(family="Segoe UI", size=12),
+                               text_color="#8E9AAB")
+        counter.pack(fill="x", padx=12)
+
+        # ---- content: gallery (left) + detail panel (right) ----
+        content = ctk.CTkFrame(tab, fg_color="transparent")
+        content.pack(fill="both", expand=True, padx=8, pady=(4, 6))
+        content.grid_columnconfigure(0, weight=1)
+        content.grid_rowconfigure(0, weight=1)
+
+        gallery_host = ctk.CTkFrame(content, fg_color=self.HSR_BG, corner_radius=10)
+        gallery_host.grid(row=0, column=0, sticky="nsew")
+        self.hsr_canvas = tk.Canvas(gallery_host, bg=self.HSR_BG, highlightthickness=0, bd=0)
+        self.hsr_scroll = ttk.Scrollbar(gallery_host, orient="vertical",
+                                        command=self.hsr_canvas.yview)
+        self.hsr_canvas.configure(yscrollcommand=self._gallery_yview_changed)
+        self.hsr_scroll.pack(side="right", fill="y")
+        self.hsr_canvas.pack(side="left", fill="both", expand=True)
+        self.hsr_canvas.bind("<Configure>", lambda _e: self._render_gallery(reset=True))
+        self.hsr_canvas.bind("<Up>", lambda _e: self._move_hsr_selection(-self._gallery_columns()))
+        self.hsr_canvas.bind("<Down>", lambda _e: self._move_hsr_selection(self._gallery_columns()))
+        self.hsr_canvas.bind("<Left>", lambda _e: self._move_hsr_selection(-1))
+        self.hsr_canvas.bind("<Right>", lambda _e: self._move_hsr_selection(1))
+        self.hsr_canvas.bind("<Return>", lambda _e: self._preview_hsr_video())
+        self.hsr_canvas.bind("<space>", lambda _e: self._preview_hsr_video())
+
+        detail = ctk.CTkFrame(content, fg_color=self.HSR_CARD, corner_radius=10, width=330)
+        detail.grid(row=0, column=1, sticky="nsw", padx=(10, 0), pady=0)
+        detail.grid_propagate(False)
+        detail.grid_columnconfigure(0, weight=1)
+        self.hsr_detail = detail
+
+        self.hsr_detail_preview = ctk.CTkLabel(detail, text="", height=186,
+                                               fg_color=self.HSR_BG, corner_radius=8)
+        self.hsr_detail_preview.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+        self.hsr_detail_name = ctk.CTkLabel(detail, text="Select a cutscene",
+                                            font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+                                            text_color=self.HSR_TEXT, wraplength=300, justify="left")
+        self.hsr_detail_name.grid(row=1, column=0, sticky="ew", padx=12)
+        self.hsr_detail_status = ctk.CTkLabel(detail, text="",
+                                              font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                                              justify="left", anchor="w")
+        self.hsr_detail_status.grid(row=2, column=0, sticky="ew", padx=12, pady=(6, 0))
+
+        detail_buttons = ctk.CTkFrame(detail, fg_color="transparent")
+        detail_buttons.grid(row=3, column=0, sticky="ew", padx=12, pady=(10, 4))
+        self.hsr_play_button = ctk.CTkButton(detail_buttons, text="▶  Play", height=36,
+                                             fg_color=self.HSR_GOLD, hover_color="#E3C684",
+                                             text_color="#14161B",
+                                             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+                                             command=self._preview_hsr_video)
+        self.hsr_play_button.pack(side="left", fill="x", expand=True)
+        ctk.CTkButton(detail_buttons, text="Export", height=36, width=90,
+                      fg_color="#1E2531", hover_color="#2A3341",
+                      border_width=1, border_color=self.HSR_BORDER,
+                      command=lambda: self._export_hsr_selection(self._selected_hsr_items())
+                      ).pack(side="left", padx=(8, 0))
+        self.hsr_detail_info = ctk.CTkLabel(detail, text="",
+                                            font=ctk.CTkFont(family="Segoe UI", size=12),
+                                            text_color=self.HSR_MUTED, wraplength=300, justify="left",
+                                            anchor="nw")
+        self.hsr_detail_info.grid(row=4, column=0, sticky="new", padx=12, pady=(10, 0))
+        self.hsr_detail_error = ctk.CTkLabel(detail, text="",
+                                             font=ctk.CTkFont(family="Segoe UI", size=12),
+                                             text_color=self.HSR_DANGER, wraplength=300, justify="left")
+        self.hsr_detail_error.grid(row=5, column=0, sticky="ew", padx=12, pady=(8, 0))
+        ctk.CTkButton(detail, text="Probe media info", height=30,
+                      fg_color="transparent", hover_color=self.HSR_CARD_HOVER,
+                      border_width=1, border_color=self.HSR_BORDER, text_color=self.HSR_MUTED,
+                      command=self._probe_hsr_selection).grid(row=6, column=0, sticky="ew",
+                                                              padx=12, pady=(8, 12))
+        self._show_hsr_detail()
+
+        self.hsr_query.trace_add("write", lambda *_: self._apply_hsr_filters())
+        self._apply_hsr_filters()
+
+    # ---- gallery data ----
+
+    @staticmethod
+    def _hsr_video_id(item):
+        entry = item.video_config_entry
+        if entry and entry.get("video_id") is not None:
+            return str(entry["video_id"])
+        return ""
+
+    def _hsr_status_info(self, item, output):
+        """(label, color, code) from validation records + the key resolver."""
+        relative = item.relative.as_posix()
+        if relative in self.hsr_export_errors:
+            detail = self.hsr_export_errors[relative]
+            if "key" in detail.lower():
+                return "Invalid Key", self.HSR_DANGER, "invalid_key"
+            return "Decode Failed", self.HSR_DANGER, "decode_failed"
+        if item.source.suffix.lower() != ".usm":
+            if item.is_export_current(output):
+                return "Exported", self.HSR_OK, "exported"
+            return "Source only", self.HSR_MUTED, "source_only"
+        stat = item.source.stat()
+        record = self.hsr_validation.get(record_key(relative, stat.st_size, stat.st_mtime_ns))
+        if item.is_export_current(output):
+            if record is not None and not record.get("ok"):
+                return "Decode Failed", self.HSR_DANGER, "decode_failed"
+            if record is None:
+                return "Exported (unvalidated)", self.HSR_WARN, "exported"
+            return "Exported", self.HSR_OK, "exported"
+        resolution = self.hsr_resolver.resolve(str(item.source))
+        if resolution.encryption == "videoaes":
+            has_verified_aes = any(c.kind == "aes" and c.validated is not False
+                                   for c in resolution.candidates)
+            if has_verified_aes:
+                return "Ready to Export", self.HSR_GOLD, "ready"
+            return "Missing Key", self.HSR_MUTED, "missing_key"
+        if resolution.encryption == "unknown":
+            return "Unsupported Format", self.HSR_WARN, "unsupported"
+        if any(c.kind == "legacy" for c in resolution.candidates):
+            return "Ready to Export", self.HSR_GOLD, "ready"
+        return "Missing Key", self.HSR_MUTED, "missing_key"
+
+    def _apply_hsr_filters(self):
+        query = self.hsr_query.get().strip().casefold()
+        category = self.hsr_category.get()
+        status_filter = self.hsr_status_filter.get()
+        update_filter = self.hsr_update.get()
+        output = Path(self.output_dir_var.get())
+        self.hsr_filtered = []
+        for item in self.hsr_items:
+            relative = item.relative.as_posix()
+            if query and query not in relative.casefold():
+                continue
+            if category != "All" and item.category != category:
+                continue
+            if status_filter != "Any status":
+                _, _, code = self._hsr_status_info(item, output)
+                if _HSR_FILTER_CODES.get(status_filter) != code:
+                    continue
+            if update_filter != "All":
+                if not self.hsr_baseline:
+                    continue
+                state = item.baseline_state(self.hsr_baseline, output) or "Unchanged"
+                if state != update_filter:
+                    continue
+            self.hsr_filtered.append(item)
+
+        kept = self.hsr_selected_rel
+        if kept is not None and not any(i.relative.as_posix() == kept for i in self.hsr_filtered):
+            self.hsr_selected_rel = None
+            self._show_hsr_detail()
+        self._render_gallery(reset=True)
+        self._update_hsr_counts()
+
+    def _update_hsr_counts(self):
+        cached = len(self._thumb_images)
+        text = f"Showing {len(self.hsr_filtered):,} of {len(self.hsr_items):,} cutscenes"
+        if self.hsr_baseline:
+            text += "  ·  update baseline active"
+        if cached:
+            text += f"  ·  {cached} thumbnails cached"
+        self.hsr_counts.set(text)
+
+    def _selected_hsr_items(self):
+        if self.hsr_selected_rel is None:
+            return []
+        for item in self.hsr_filtered:
+            if item.relative.as_posix() == self.hsr_selected_rel:
+                return [item]
+        for item in self.hsr_items:
+            if item.relative.as_posix() == self.hsr_selected_rel:
+                return [item]
+        return []
+
+    def _selected_hsr_item(self):
+        items = self._selected_hsr_items()
+        return items[0] if items else None
+
+    # ---- gallery rendering (virtualized: widgets only for visible cards) ----
+
+    def _gallery_columns(self):
+        width = max(self.hsr_canvas.winfo_width(), 200)
+        return max(1, (width - 20) // 258)
+
+    def _gallery_geometry(self):
+        columns = self._gallery_columns()
+        width = max(self.hsr_canvas.winfo_width(), 200)
+        card_w = (width - 20 - (columns - 1) * 12) // columns
+        card_h = int(card_w * 9 / 16) + 62
+        return columns, max(card_w, 180), card_h
+
+    def _gallery_yview_changed(self, first, last):
+        if self.hsr_scroll.winfo_exists():
+            self.hsr_scroll.set(first, last)
+        if not self._gallery_render_pending:
+            self._gallery_render_pending = True
+            self.after(30, self._render_visible_cards)
+
+    def _render_gallery(self, reset=False):
+        if reset:
+            for frame, window_id in list(self._gallery_slots.values()):
+                try:
+                    self.hsr_canvas.delete(window_id)
+                    frame.destroy()
+                except tk.TclError:
+                    pass
+            self._gallery_slots.clear()
+            self._slot_by_rel.clear()
+        total = len(self.hsr_filtered)
+        columns, card_w, card_h = self._gallery_geometry()
+        # Card-sized copies of thumbnails are cached; drop them when the card
+        # geometry changes so every card re-loads at the new size.
+        new_size = (card_w, card_h - 62)
+        if getattr(self, "_thumb_display_size", None) != new_size:
+            self._thumb_images.clear()
+            self._thumb_display_size = new_size
+        rows = max(1, -(-total // columns))
+        self.hsr_canvas.configure(scrollregion=(0, 0, 0, rows * card_h + 16))
+        self._render_visible_cards(force=True)
+        self._update_hsr_counts()
+
+    def _render_visible_cards(self, force=False):
+        self._gallery_render_pending = False
+        total = len(self.hsr_filtered)
+        columns, card_w, card_h = self._gallery_geometry()
+        top, bottom = self.hsr_canvas.yview()
+        first_row = int(top * max(1, -(-total // columns)))
+        visible_rows = max(1, int((bottom - top) * max(1, -(-total // columns))) + 1)
+        first_slot = max(0, (first_row - 1) * columns)
+        last_slot = min(total, (first_row + visible_rows + 1) * columns)
+
+        # Drop widgets outside the window (keeps memory flat while scrolling).
+        for slot in list(self._gallery_slots):
+            if slot < first_slot or slot >= last_slot:
+                frame, window_id = self._gallery_slots.pop(slot)
+                try:
+                    self.hsr_canvas.delete(window_id)
+                    frame.destroy()
+                except tk.TclError:
+                    pass
+
+        for slot in range(first_slot, last_slot):
+            if slot in self._gallery_slots:
+                continue
+            self._create_gallery_card(slot, card_w, card_h)
+
+    def _create_gallery_card(self, slot, card_w, card_h):
+        item = self.hsr_filtered[slot]
+        relative = item.relative.as_posix()
+        self._slot_by_rel[relative] = slot
+        output = Path(self.output_dir_var.get())
+        status_text, status_color, _status_code = self._hsr_status_info(item, output)
+        if relative in self.hsr_export_errors:
+            status_text = "Export failed"
+            status_color = self.HSR_DANGER
+        selected = relative == self.hsr_selected_rel
+
+        frame = tk.Frame(self.hsr_canvas, bg=self.HSR_CARD,
+                         highlightthickness=2 if selected else 1,
+                         highlightbackground=self.HSR_GOLD if selected else self.HSR_BORDER,
+                         highlightcolor=self.HSR_GOLD, cursor="hand2")
+        image_h = card_h - 62
+        key = thumb_key(relative, item.source.stat().st_size, item.source.stat().st_mtime_ns)
+        photo = self._thumb_images.get(key)
+        if photo is not None:
+            image_label = tk.Label(frame, image=photo, bg="#000000")
+        else:
+            image_label = tk.Label(frame, text="✷", fg="#3A4658", bg="#070B11",
+                                   font=("Segoe UI", max(18, image_h // 3)))
+            self._enqueue_thumbnail(item, key)
+        image_label.pack(fill="x")
+        name_label = tk.Label(frame, text=item.relative.name, bg=self.HSR_CARD,
+                              fg=self.HSR_TEXT, anchor="w", font=("Segoe UI", 10, "bold"))
+        name_label.pack(fill="x", padx=8, pady=(4, 0))
+        meta_probe = self._probe_cache.get(probe_cache_key(relative, item.source.stat().st_size,
+                                                           item.source.stat().st_mtime_ns))
+        duration = format_duration(meta_probe.get("duration") if meta_probe else None)
+        meta_label = tk.Label(frame, text=f"{item.category}  ·  {duration}", bg=self.HSR_CARD,
+                              fg=self.HSR_MUTED, anchor="w", font=("Segoe UI", 9))
+        meta_label.pack(fill="x", padx=8)
+        status_label = tk.Label(frame, text=status_text, bg=self.HSR_CARD,
+                                fg=status_color, anchor="w", font=("Segoe UI", 9))
+        status_label.pack(fill="x", padx=8, pady=(0, 4))
+
+        window_id = self.hsr_canvas.create_window(0, 0, window=frame, width=card_w,
+                                                  height=card_h, anchor="nw", tags=f"slot{slot}")
+        x = (slot % self._gallery_columns()) * (card_w + 12) + 10
+        y = (slot // self._gallery_columns()) * card_h + 8
+        self.hsr_canvas.coords(window_id, x, y)
+        self._gallery_slots[slot] = (frame, window_id)
+
+        for widget in (frame, image_label, name_label, meta_label, status_label):
+            widget.bind("<Button-1>", lambda _e, rel=relative: self._select_hsr_card(rel, True))
+            widget.bind("<Double-Button-1>", lambda _e, rel=relative: self._play_hsr_card(rel))
+            widget.bind("<Enter>", lambda _e, f=frame: self._hover_card(f))
+            widget.bind("<Leave>", lambda _e, f=frame: self._unhover_card(f))
+            widget.bind("<MouseWheel>", lambda e: self.hsr_canvas.yview_scroll(int(-e.delta / 120), "units"))
+        if photo is None:
+            self._refresh_card_when_thumb_ready(item, key, frame, image_label)
+        if meta_probe is None and item.is_export_current(output):
+            self._enqueue_probe(item)
+
+    def _hover_card(self, frame):
+        if frame.cget("highlightbackground") != self.HSR_GOLD:
+            frame.configure(bg=self.HSR_CARD_HOVER)
+            for child in frame.winfo_children():
+                try:
+                    child.configure(bg=self.HSR_CARD_HOVER)
+                except tk.TclError:
+                    pass
+
+    def _unhover_card(self, frame):
+        if frame.cget("highlightbackground") != self.HSR_GOLD:
+            frame.configure(bg=self.HSR_CARD)
+            for child in frame.winfo_children():
+                try:
+                    child.configure(bg=self.HSR_CARD)
+                except tk.TclError:
+                    pass
+
+    def _refresh_card_when_thumb_ready(self, item, key, frame, image_label):
+        def poll():
+            if self._shutting_down or not frame.winfo_exists():
+                return
+            photo = self._thumb_images.get(key)
+            if photo is not None:
+                try:
+                    image_label.configure(image=photo, text="", bg="#000000")
+                except tk.TclError:
+                    pass
+            else:
+                self.after(400, poll)
+        self.after(400, poll)
+
+    def _select_hsr_card(self, relative, focus=False):
+        if self.hsr_selected_rel == relative:
+            self._show_hsr_detail()
+            return
+        previous = self._slot_by_rel.get(self.hsr_selected_rel)
+        self.hsr_selected_rel = relative
+        if previous is not None and previous in self._gallery_slots:
+            frame, _ = self._gallery_slots[previous]
+            self._restyle_card(frame, selected=False)
+        slot = self._slot_by_rel.get(relative)
+        if slot is not None and slot in self._gallery_slots:
+            frame, _ = self._gallery_slots[slot]
+            self._restyle_card(frame, selected=True)
+            self._scroll_slot_into_view(slot)
+        if focus:
+            self.hsr_canvas.focus_set()
+        self._show_hsr_detail()
+
+    def _restyle_card(self, frame, selected):
+        try:
+            frame.configure(highlightthickness=2 if selected else 1,
+                            highlightbackground=self.HSR_GOLD if selected else self.HSR_BORDER,
+                            bg=self.HSR_CARD)
+            for child in frame.winfo_children():
+                child.configure(bg=self.HSR_CARD)
+        except tk.TclError:
+            pass
+
+    def _scroll_slot_into_view(self, slot):
+        columns, card_h = self._gallery_geometry()[0], self._gallery_geometry()[2]
+        rows = max(1, -(-len(self.hsr_filtered) // columns))
+        row = slot // columns
+        top, bottom = self.hsr_canvas.yview()
+        visible_rows = max(1, int((bottom - top) * rows))
+        if row < int(top * rows):
+            self.hsr_canvas.yview_moveto(max(0.0, (row - 0.5) / rows))
+        elif row >= int(top * rows) + visible_rows:
+            self.hsr_canvas.yview_moveto(min(1.0, (row + 1.5 - visible_rows) / rows))
+
+    def _move_hsr_selection(self, delta):
+        if not self.hsr_filtered:
+            return
+        current = 0
+        if self.hsr_selected_rel is not None:
+            current = self._slot_by_rel.get(self.hsr_selected_rel, 0)
+        new_index = min(len(self.hsr_filtered) - 1, max(0, current + delta))
+        relative = self.hsr_filtered[new_index].relative.as_posix()
+        self._select_hsr_card(relative, focus=True)
+
+    def _play_hsr_card(self, relative):
+        self._select_hsr_card(relative)
+        self._preview_hsr_video()
+
+    # ---- thumbnails ----
+
+    def _enqueue_thumbnail(self, item, key):
+        if key in self._thumb_inflight:
+            return
+        output = Path(self.output_dir_var.get())
+        if not item.is_export_current(output):
+            return  # no converted MP4 → no frame exists yet; placeholder stays
+        mp4 = output / "videos" / "hsr" / item.exported_path
+        out = thumb_path(output, key)
+        if out.is_file() and out.stat().st_size > 0:
+            self._load_thumb_image(key)
+            return
+        self._thumb_inflight.add(key)
+        self._thumb_queue.put((str(mp4), str(out), key))
+
+    def _load_thumb_image(self, key):
+        output = Path(self.output_dir_var.get())
+        path = thumb_path(output, key)
+        if not path.is_file():
+            return False
+        try:
+            with Image.open(path) as image:
+                width, height = getattr(self, "_thumb_display_size", (240, 135))
+                scaled = image.resize((max(2, width), max(2, height)), Image.LANCZOS)
+                photo = ImageTk.PhotoImage(scaled)
+        except OSError:
+            return False
+        self._thumb_images[key] = photo
+        while len(self._thumb_images) > 400:
+            self._thumb_images.pop(next(iter(self._thumb_images)))
+        return True
+
+    def _thumb_worker(self):
+        while True:
+            mp4, out, key = self._thumb_queue.get()
+            ok = ensure_thumbnail(self.cfg.get("ffmpeg", "ffmpeg"), Path(mp4), Path(out))
+            if not ok:
+                self._thumb_inflight.discard(key)
+                continue
+            self.after(0, self._on_thumb_ready, key)
+
+    def _on_thumb_ready(self, key):
+        self._thumb_inflight.discard(key)
+        if not self._load_thumb_image(key):
+            return
+        slot = self._slot_by_rel.get(self._rel_for_thumb_key(key))
+        if slot is not None and slot in self._gallery_slots:
+            frame, _ = self._gallery_slots[slot]
+            children = frame.winfo_children()
+            if children and isinstance(children[0], tk.Label):
+                try:
+                    children[0].configure(image=self._thumb_images[key], text="", bg="#000000")
+                except tk.TclError:
+                    pass
+        self._update_hsr_counts()
+
+    def _rel_for_thumb_key(self, key):
+        for item in self.hsr_filtered + self.hsr_items:
+            relative = item.relative.as_posix()
+            if thumb_key(relative, item.source.stat().st_size, item.source.stat().st_mtime_ns) == key:
+                return relative
+        return None
+
+    def _start_hsr_workers(self):
+        threading.Thread(target=self._thumb_worker, daemon=True).start()
+        threading.Thread(target=self._probe_worker, daemon=True).start()
+
+    # ---- probe metadata ----
+
+    def _enqueue_probe(self, item):
+        output = Path(self.output_dir_var.get())
+        key = probe_cache_key(item.relative.as_posix(), item.source.stat().st_size,
+                              item.source.stat().st_mtime_ns)
+        if key in self._probe_cache or key in self._probe_inflight:
+            return
+        mp4 = output / "videos" / "hsr" / item.exported_path
+        if not mp4.is_file():
+            return
+        self._probe_inflight.add(key)
+        self._probe_queue.put((str(mp4), key, item.relative.as_posix(),
+                               item.source.stat().st_size, item.source.stat().st_mtime_ns))
+
+    def _probe_worker(self):
+        ffprobe = resolve_path(self.cfg.get("ffprobe", "")) or "ffprobe"
+        output = Path(self.output_dir_var.get())
+        while True:
+            mp4, key, relative, size, mtime = self._probe_queue.get()
+            entry = probe_media(ffprobe, Path(mp4))
+            self.after(0, self._on_probe_ready, key, relative, size, mtime, entry)
+
+    def _on_probe_ready(self, key, relative, size, mtime, entry):
+        self._probe_inflight.discard(key)
+        if entry is not None:
+            self._probe_cache[key] = entry
+            self._probe_new += 1
+            if self._probe_new % 12 == 0:
+                save_probe_cache(Path(self.output_dir_var.get()), self._probe_cache)
+            slot = self._slot_by_rel.get(relative)
+            if slot is not None and slot in self._gallery_slots:
+                frame, _ = self._gallery_slots[slot]
+                children = frame.winfo_children()
+                if len(children) >= 3:
+                    try:
+                        duration = format_duration(entry.get("duration"))
+                        children[2].configure(text=f"{children[2].cget('text').split('  ·  ')[0]}  ·  {duration}")
+                    except (tk.TclError, IndexError):
+                        pass
+        if self.hsr_selected_rel == relative:
+            self._show_hsr_detail()
+
+    # ---- detail panel ----
+
+    def _placeholder_photo(self):
+        if getattr(self, "_hsr_placeholder_image", None) is None:
+            image = Image.new("RGB", (306, 172), "#070B11")
+            self._hsr_placeholder_image = ctk.CTkImage(light_image=image, size=(306, 172))
+        return self._hsr_placeholder_image
+
+    def _show_hsr_detail(self):
+        detail = getattr(self, "hsr_detail", None)
+        if detail is None:
+            return
+        item = self._selected_hsr_item()
+        output = Path(self.output_dir_var.get())
+        if item is None:
+            # Build a valid image BEFORE reconfiguring the label: a dangling
+            # image option raises "image does not exist" in customtkinter.
+            placeholder = self._placeholder_photo()
+            self.hsr_detail_preview.configure(image=placeholder, text="✷")
+            self._detail_photo = placeholder
+            self.hsr_detail_name.configure(text="Select a cutscene")
+            self.hsr_detail_status.configure(text="Nothing selected", text_color=self.HSR_MUTED)
+            self.hsr_detail_info.configure(text="Pick a card in the gallery to see its details,\n"
+                                                "or search and filter the library above.")
+            self.hsr_detail_error.configure(text="")
+            self.hsr_play_button.configure(state="disabled")
+            return
+        relative = item.relative.as_posix()
+        status_text, status_color, _status_code = self._hsr_status_info(item, output)
+        if relative in self.hsr_export_errors:
+            status_text = "Export failed"
+            status_color = self.HSR_DANGER
+
+        key = thumb_key(relative, item.source.stat().st_size, item.source.stat().st_mtime_ns)
+        thumb_file = thumb_path(output, key)
+        self._detail_photo = None
+        if thumb_file.is_file():
+            try:
+                with Image.open(thumb_file) as image:
+                    scaled = image.copy()
+                    scaled.thumbnail((306, 186))
+                    # CTkLabel requires CTkImage (plain PhotoImage breaks on
+                    # HighDPI scaling and gets garbage-collected mid-update).
+                    self._detail_photo = ctk.CTkImage(light_image=scaled,
+                                                      size=scaled.size)
+            except OSError:
+                self._detail_photo = None
+        if self._detail_photo is not None:
+            self.hsr_detail_preview.configure(image=self._detail_photo, text="", fg_color=self.HSR_BG)
+        else:
+            self.hsr_detail_preview.configure(image=None, text="✷\nno frame yet",
+                                              fg_color="#070B11", text_color="#3A4658")
+
+        self.hsr_detail_name.configure(text=relative)
+        self.hsr_detail_status.configure(text=status_text, text_color=status_color)
+
+        probe = self._probe_cache.get(probe_cache_key(relative, item.source.stat().st_size,
+                                                      item.source.stat().st_mtime_ns))
+        lines = [f"Category: {item.category}"]
+        if item.source.suffix.lower() == ".usm":
+            lines.append(f"Key source: {self.hsr_resolver.resolve(str(item.source)).provenance()}")
+        video_id = self._hsr_video_id(item)
+        if video_id:
+            lines.append(f"Video ID: {video_id}")
+        caption = (item.video_config_entry or {}).get("caption_path")
+        if caption:
+            lines.append(f"Captions: {caption}")
+        if probe:
+            lines.append(f"Duration: {format_duration(probe.get('duration'))}")
+            video = probe.get("video") or {}
+            if video.get("width"):
+                lines.append(f"Video: {video.get('codec')} {video.get('width')}×{video.get('height')}")
+            languages = probe.get("audio_languages")
+            if languages:
+                lines.append(f"Audio: {', '.join(languages)}")
+        else:
+            lines.append("Media info: not probed yet")
+        size_mb = item.source.stat().st_size / (1024 * 1024)
+        lines.append(f"Source: {size_mb:.1f} MB  ·  {item.source.suffix}")
+        self.hsr_detail_info.configure(text="\n".join(lines))
+
+        error = self.hsr_export_errors.get(relative)
+        self.hsr_detail_error.configure(text=f"Last export error: {error}" if error else "")
+
+        playable = item.is_export_current(output) or item.source.suffix.lower() != ".usm"
+        self.hsr_play_button.configure(state="normal" if playable else "disabled")
+
+    def _probe_hsr_selection(self, silent=False):
+        item = self._selected_hsr_item()
+        if item is None:
+            if not silent:
+                messagebox.showinfo("HSR Probe", "Select one cutscene first.")
+            return
+        output = Path(self.output_dir_var.get())
+        if item.is_export_current(output):
+            target = output / "videos" / "hsr" / item.exported_path
+        elif item.source.suffix.lower() == ".usm":
+            if not silent:
+                messagebox.showinfo("HSR Probe",
+                                    "Export this video first; probing works on the converted MP4.")
+            return
+        else:
+            target = item.source
+        ffprobe = resolve_path(self.cfg.get("ffprobe", "")) or "ffprobe"
+        key = probe_cache_key(item.relative.as_posix(), item.source.stat().st_size,
+                              item.source.stat().st_mtime_ns)
+
+        def probe(logger):
+            entry = probe_media(ffprobe, target)
+            if entry is None:
+                raise ValueError("ffprobe could not read the file.")
+            self._probe_cache[key] = entry
+            save_probe_cache(Path(self.output_dir_var.get()), self._probe_cache)
+            return entry
+
+        def done(entry):
+            self._show_hsr_detail()
+            summary = []
+            duration = format_duration(entry.get("duration"))
+            video = entry.get("video") or {}
+            if video.get("width"):
+                summary.append(f"{video.get('codec')} {video.get('width')}×{video.get('height')}")
+            summary.append(f"duration {duration}")
+            if entry.get("audio_languages"):
+                summary.append("audio " + ", ".join(entry["audio_languages"]))
+            self.hsr_status.set(f"{item.relative.name}: " + " · ".join(summary))
+
+        self._run_job(probe, on_success=done, refresh_catalog=False)
+
+    # ---- scan / preview / export ----
+
+    _HSR_FILTER_CODES = {
+        "Ready to Export": "ready",
+        "Exported": "exported",
+        "Missing Key": "missing_key",
+        "Invalid Key": "invalid_key",
+        "Unsupported Format": "unsupported",
+        "Decode Failed": "decode_failed",
+        "Source only": "source_only",
+    }
+
+    def _import_hsr_keys(self):
+        path = filedialog.askopenfilename(
+            title="Import a verified key mapping file (JSON)",
+            filetypes=[("Key mappings (JSON)", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            summary = self.hsr_resolver.import_user_keys(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("HSR Keys", f"Could not import key mappings:\n{error}")
+            self.log(f"[HSR KEYS] Import failed: {error}")
+            return
+        self.log(f"[HSR KEYS] Imported {summary['accepted']} of {summary['offered']} entries "
+                 f"(total stored: {summary['total_stored']}).")
+        self._apply_hsr_filters()
+        messagebox.showinfo(
+            "HSR Keys",
+            f"Imported {summary['accepted']} key mappings.\n\n"
+            "Keys are used only after the export validation passes; provenance is "
+            "recorded per file.")
+
+    def _write_hsr_missing_report(self):
+        if not self.hsr_items:
+            messagebox.showinfo("HSR Key Report", "Scan a folder first.")
+            return
+        output = Path(self.output_dir_var.get())
+        target = output / "hsr-missing-keys.csv"
+        rows = 0
+        with target.open("w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["source", "status", "key_source", "detail"])
+            for item in self.hsr_items:
+                text, _color, code = self._hsr_status_info(item, output)
+                if code in ("exported", "source_only"):
+                    continue
+                resolution = self.hsr_resolver.resolve(str(item.source))
+                rows += 1
+                writer.writerow([item.relative.as_posix(), text,
+                                 resolution.provenance(),
+                                 self.hsr_export_errors.get(item.relative.as_posix(), "")])
+        self.log(f"[HSR KEYS] Wrote {rows} unresolved entries to {target}")
+        messagebox.showinfo("HSR Key Report",
+                            f"Wrote {rows} unresolved entries to\n{target}")
+
+    def _export_hsr_ready(self):
+        output = Path(self.output_dir_var.get())
+        ready = [item for item in self.hsr_filtered
+                 if self._hsr_status_info(item, output)[2] in ("ready", "decode_failed",
+                                                               "invalid_key")]
+        if not ready:
+            messagebox.showinfo("HSR Export", "No items are ready to export in the current view.")
+            return
+        self._export_hsr_selection(ready)
+
+    def _retry_hsr_failed(self):
+        output = Path(self.output_dir_var.get())
+        failed = [item for item in self.hsr_filtered
+                  if self._hsr_status_info(item, output)[2] in ("decode_failed", "invalid_key")
+                  or item.relative.as_posix() in self.hsr_export_errors]
+        if not failed:
+            messagebox.showinfo("HSR Retry", "No failed items in the current view.")
+            return
+        self._export_hsr_selection(failed)
+
+    def _scan_hsr_folder(self):
+        folder = filedialog.askdirectory(initialdir=self.game_root_var.get() or None)
+        if not folder:
+            return
+
+        def scan(logger):
+            items = scan_hsr_videos(Path(folder), logger)
+            output = Path(self.output_dir_var.get())
+            baseline = load_hsr_baseline(output)
+
+            def show_items():
+                self.hsr_items = items
+                self.hsr_baseline = baseline
+                self.hsr_selected_rel = None
+                self.hsr_resolver.reload()
+                self._probe_cache = load_probe_cache(output)
+                self.hsr_validation = load_records(output)
+                self.hsr_export_errors.clear()
+                self._apply_hsr_filters()
+                self._show_hsr_detail()
+            self.after(0, show_items)
+
+        self._run_job(scan, refresh_catalog=False)
+
+    def _save_hsr_baseline(self):
+        if not self.hsr_items:
+            messagebox.showinfo("HSR Baseline", "Scan a folder before saving an update baseline.")
+            return
+        output = Path(self.output_dir_var.get())
+
+        def snapshot(logger):
+            save_hsr_baseline(self.hsr_items, output, logger)
+
+        def done(_result):
+            self.hsr_baseline = load_hsr_baseline(output)
+            self._apply_hsr_filters()
+        self._run_job(snapshot, on_success=done, refresh_catalog=False)
+
+    def _preview_hsr_video(self):
+        item = self._selected_hsr_item()
+        if item is None:
+            messagebox.showinfo("HSR Preview", "Select one cutscene first.")
+            return
+        output = Path(self.output_dir_var.get())
+        if item.source.suffix.lower() != ".usm":
+            self.player_engine.play_media(str(item.source))
+        elif item.is_export_current(output):
+            self.player_engine.play_media(str(output / "videos" / "hsr" / item.exported_path))
+        else:
+            self._export_hsr_selection([item], preview=True)
+
+    def _export_hsr_selection(self, items, preview=False):
+        if not items:
+            messagebox.showinfo("HSR Export", "Scan a folder and select the videos to export.")
+            return
+        output = Path(self.output_dir_var.get())
+        ffmpeg = resolve_path(self.cfg.get("ffmpeg", ""))
+        vgmstream = resolve_path(self.cfg.get("vgmstream", ""))
+
+        def export(logger):
+            tee = HsrJobLogger(logger)
+            try:
+                _, _, failed, needs_key = export_hsr_videos(items, output, ffmpeg, vgmstream, tee)
+                self.hsr_export_errors.update(tee.errors)
+            finally:
+                self.after(0, self._after_hsr_export, preview, items)
+            if failed:
+                raise RuntimeError(f"{failed} HSR video exports failed — see the red note "
+                                   "on the affected cards and in the main log.")
+            if needs_key:
+                raise RuntimeError(
+                    f"{needs_key} HSR videos need a runtime VideoAES key (originals saved to "
+                    "output/videos/hsr_raw). Play each cutscene in-game with "
+                    "tools/capture_video_key.py running, then export again.")
+
+        self._run_job(export, refresh_catalog=False)
+
+    def _after_hsr_export(self, preview, items):
+        output = Path(self.output_dir_var.get())
+        ffprobe = resolve_path(self.cfg.get("ffprobe", "")) or "ffprobe"
+        records = load_records(output)
+        for item in items:
+            mp4 = output / "videos" / "hsr" / item.exported_path
+            if mp4.is_file():
+                stat = item.source.stat()
+                record = probe_output(ffprobe, mp4)
+                records[record_key(item.relative.as_posix(), stat.st_size, stat.st_mtime_ns)] = record
+                if not record.get("ok"):
+                    self.log(f"[HSR VALIDATION] {item.relative}: {record.get('error')}")
+        save_records(output, records)
+        self.hsr_validation = records
+        self._apply_hsr_filters()
+        self._show_hsr_detail()
+        if preview and items:
+            item = items[0]
+            output = Path(self.output_dir_var.get())
+            if item.is_export_current(output):
+                self.player_engine.play_media(str(output / "videos" / "hsr" / item.exported_path))
+
     def _build_player_tab(self):
         p = self.tab_play
 
@@ -1778,6 +2718,7 @@ class InfiniteLayguApp(ctk.CTk):
             save_config(self.cfg)
             self.catalog = CutsceneCatalog(d, ffmpeg_path=self.cfg.get("ffmpeg"))
             self.player_engine = CutscenePlayerEngine(d, ffmpeg_path=self.cfg.get("ffmpeg"))
+            self._apply_hsr_filters()
             self._reload_catalog()
 
     def open_output_folder(self):
@@ -1939,7 +2880,7 @@ class InfiniteLayguApp(ctk.CTk):
     def _clear_log(self):
         self.log_text.delete("1.0", "end")
 
-    def _run_job(self, target_func):
+    def _run_job(self, target_func, *, refresh_catalog=True, on_success=None):
         if self.is_running:
             messagebox.showwarning("Task Busy", "An extraction job is already running! Please wait or click 'STOP'.\nกำลังมีงานสกัดไฟล์ทำงานอยู่ กรุณารอหรือกดปุ่ม 'STOP'")
             return
@@ -1961,7 +2902,7 @@ class InfiniteLayguApp(ctk.CTk):
 
         def worker():
             try:
-                target_func(logger)
+                result = target_func(logger)
                 if logger.is_cancelled:
                     self.after(0, lambda: self.status_var.set("Cancelled by User"))
                     self.after(0, lambda: self.status_lbl.configure(text_color="#e74c3c"))
@@ -1970,12 +2911,16 @@ class InfiniteLayguApp(ctk.CTk):
                     self.after(0, lambda: self.status_var.set("Completed Successfully"))
                     self.after(0, lambda: self.status_lbl.configure(text_color="#2ecc71"))
                     self.after(0, lambda: self.progress_bar.set(1.0))
-                self.after(0, self._reload_catalog)
+                    if on_success is not None:
+                        self.after(0, lambda: on_success(result))
+                if refresh_catalog:
+                    self.after(0, self._reload_catalog)
             except InterruptedJobError:
                 self.after(0, lambda: self.status_var.set("Cancelled by User"))
                 self.after(0, lambda: self.status_lbl.configure(text_color="#e74c3c"))
                 self.after(0, lambda: self.log("[STOPPED] Extraction process aborted by user."))
-                self.after(0, self._reload_catalog)
+                if refresh_catalog:
+                    self.after(0, self._reload_catalog)
             except Exception as e:
                 logger.log(f"[EXCEPTION] Task failed: {e}")
                 self.after(0, lambda: self.status_var.set("Error"))

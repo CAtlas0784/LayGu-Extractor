@@ -32,6 +32,14 @@ pub struct Settings {
     pub export_format: String,
     /// Leave files that already exist in the export folder untouched.
     pub export_skip_existing: bool,
+    /// Add the clean BGM track (matched music) to exported videos.
+    pub export_bgm_track: bool,
+    /// Also save each cutscene's matched music as FLAC next to the video.
+    pub export_music_files: bool,
+    /// Analyse music <-> cutscene links in the background after each scan.
+    pub auto_music: bool,
+    /// "<game>:<track key>" -> name given by the user
+    pub music_labels: HashMap<String, String>,
     pub auto_watch: bool,
     pub prefetch_thumbs: bool,
     pub cache_limit_gb: f64,
@@ -50,6 +58,10 @@ impl Default for Settings {
             export_dir: None,
             export_format: "mp4".into(),
             export_skip_existing: true,
+            export_bgm_track: true,
+            export_music_files: false,
+            auto_music: true,
+            music_labels: HashMap::new(),
             auto_watch: true,
             prefetch_thumbs: true,
             cache_limit_gb: 6.0,
@@ -89,6 +101,7 @@ pub struct AppState {
     pub play_cancel: Mutex<Arc<AtomicBool>>,
     pub video_config: RwLock<HashMap<String, (i64, String)>>,
     pub scan_lock: Mutex<()>,
+    pub music_busy: crate::music::Busy,
 }
 
 pub fn parse_game(s: &str) -> Result<GameId, String> {
@@ -112,6 +125,11 @@ fn first_file(cands: &[PathBuf]) -> Option<PathBuf> {
     cands.iter().find(|p| p.is_file()).cloned()
 }
 
+/// `name` in any directory on PATH.
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|v| std::env::split_paths(&v).map(|d| d.join(name)).find(|p| p.is_file()))
+}
+
 impl AppState {
     pub fn new(data_dir: PathBuf) -> Arc<Self> {
         std::fs::create_dir_all(data_dir.join("keys")).ok();
@@ -131,8 +149,10 @@ impl AppState {
             play_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             video_config: RwLock::new(HashMap::new()),
             scan_lock: Mutex::new(()),
+            music_busy: Default::default(),
         });
         st.reload_keys();
+        st.pin_tools();
         let vc_paths: Vec<PathBuf> = [Some(st.data_dir.clone()), st.repo_root.clone()]
             .into_iter()
             .flatten()
@@ -159,6 +179,15 @@ impl AppState {
         v
     }
 
+    /// Where the downloaded release history of a game's videos is kept.
+    pub fn history_path(&self, id: GameId) -> Option<PathBuf> {
+        (id == GameId::Hsr).then(|| self.data_dir.join("keys").join("hkrpg_history.json"))
+    }
+
+    pub fn history(&self, id: GameId) -> Option<usm_core::history::History> {
+        self.history_path(id).and_then(|p| usm_core::history::History::load(&p)).filter(|h| !h.is_empty())
+    }
+
     pub fn reload_keys(&self) {
         *self.keys.write() = KeyStore::load(self.key_dirs());
     }
@@ -167,13 +196,41 @@ impl AppState {
         self.data_dir.join("keys").join("hsr-user-keys.json")
     }
 
+    /// Remember the ffmpeg/vgmstream that were found in settings.json, so the
+    /// app keeps working even if the place it found them later moves (e.g. the
+    /// repository's config.json). A saved path that no longer exists is dropped.
+    fn pin_tools(&self) {
+        let t = self.tools();
+        let pin = |slot: &mut Option<String>, found: &Path| -> bool {
+            let saved_ok = slot.as_deref().map(|p| Path::new(p).is_file()).unwrap_or(false);
+            if !saved_ok && found.is_file() {
+                *slot = Some(found.to_string_lossy().into_owned());
+                return true;
+            }
+            false
+        };
+        let changed = {
+            let mut s = self.settings.write();
+            let a = pin(&mut s.ffmpeg, &t.ffmpeg);
+            let b = pin(&mut s.vgmstream, &t.vgmstream);
+            a || b
+        };
+        if changed {
+            let _ = self.save_settings();
+        }
+    }
+
     pub fn tools(&self) -> Tools {
         let s = self.settings.read();
         let local = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
         let repo_cfg: Option<serde_json::Value> = self
             .repo_root
             .as_ref()
-            .and_then(|r| std::fs::read_to_string(r.join("config.json")).ok())
+            .and_then(|r| {
+                std::fs::read_to_string(r.join("legacy").join("config.json"))
+                    .or_else(|_| std::fs::read_to_string(r.join("config.json")))
+                    .ok()
+            })
             .and_then(|t| serde_json::from_str(&t).ok());
         let cfg = |k: &str| repo_cfg.as_ref().and_then(|v| v.get(k)).and_then(|v| v.as_str()).map(PathBuf::from);
         let bundled = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("tools")));
@@ -200,6 +257,8 @@ impl AppState {
             vg.push(p);
         }
         vg.push(local.join("PreloadPeeking").join("tools").join("vgmstream-r2168").join("vgmstream-cli.exe"));
+        ff.extend(on_path("ffmpeg.exe"));
+        vg.extend(on_path("vgmstream-cli.exe"));
         Tools {
             ffmpeg: first_file(&ff).unwrap_or_else(|| PathBuf::from("ffmpeg.exe")),
             vgmstream: first_file(&vg).unwrap_or_else(|| PathBuf::from("vgmstream-cli.exe")),
@@ -249,6 +308,16 @@ impl AppState {
             let kv = |stem: &str| if id == GameId::Hsr { keys.first_version(stem) } else { None };
             library.update(&files, install.version.as_deref(), &kv)
         };
+        // Release history (hoyo-files) dates each file exactly, including the
+        // versions the local evidence above cannot tell apart.
+        if let Some(h) = self.history(id) {
+            for f in &files {
+                if let (Some(d), Some(e)) = (h.date(&f.rel, f.size), library.entries.get_mut(&f.rel)) {
+                    e.first_seen_version = Some(d.first);
+                    e.changed_version = d.changed;
+                }
+            }
+        }
         // inspect files whose header facts are not cached yet (4 threads)
         let todo: Vec<&VideoFile> = files
             .iter()
@@ -287,6 +356,7 @@ impl AppState {
         let keys = self.keys.read();
         let vc = self.video_config.read();
         let labels = self.audio_labels(id);
+        let music = crate::music::load_links(self, id);
         g.files
             .iter()
             .map(|f| {
@@ -323,6 +393,9 @@ impl AppState {
                     caption: vc.get(&f.stem.to_lowercase()).map(|v| v.1.clone()).filter(|c| !c.is_empty()),
                     thumb: thumb.is_file().then(|| thumb.to_string_lossy().into_owned()),
                     thumb_failed: self.thumbs.failed.lock().contains(&(id, f.rel.clone())),
+                    music: crate::music::for_cutscene(&music, &f.rel),
+                    music_possible: crate::music::possible_for(&music, &f.rel),
+                    music_analyzed: music.cutscenes.get(&f.rel).is_some_and(|a| a.size == f.size && a.mtime == f.mtime),
                 }
             })
             .collect()
@@ -430,4 +503,9 @@ pub struct Item {
     pub caption: Option<String>,
     pub thumb: Option<String>,
     pub thumb_failed: bool,
+    /// Music tracks heard in this cutscene (from the music analysis).
+    pub music: Vec<usm_core::fingerprint::Match>,
+    /// Track keys that only match the video length (a guess, see music.rs).
+    pub music_possible: Vec<String>,
+    pub music_analyzed: bool,
 }

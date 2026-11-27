@@ -369,6 +369,24 @@ pub fn render(
     labels: &dyn Fn(u8) -> (String, String),
     cancel: &dyn Fn() -> bool,
 ) -> Result<DemuxResult> {
+    render_with(path, stem, plan, tools, out, container, channels, labels, &[], cancel)
+}
+
+/// `render` plus extra ready-made audio tracks appended after the game's own
+/// (e.g. the clean BGM track).
+#[allow(clippy::too_many_arguments)]
+pub fn render_with(
+    path: &Path,
+    stem: &str,
+    plan: &Plan,
+    tools: &Tools,
+    out: &Path,
+    container: Container,
+    channels: Option<&[u8]>,
+    labels: &dyn Fn(u8) -> (String, String),
+    extra: &[(PathBuf, AudioOut)],
+    cancel: &dyn Fn() -> bool,
+) -> Result<DemuxResult> {
     let work = tempfile::Builder::new().prefix("laygu-").tempdir()?;
     let res = usm::demux_to_dir(path, work.path(), stem, &plan.dec, DemuxOptions::default(), cancel)?;
     let (Some(video), Some(codec)) = (res.video_path.clone(), res.video_codec) else { bail!("no video stream in {stem}") };
@@ -391,6 +409,7 @@ pub fn render(
             Err(_) => {}
         }
     }
+    wavs.extend(extra.iter().cloned());
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p)?;
     }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod media_protocol;
+mod music;
 mod state;
 mod workers;
 
@@ -138,8 +139,8 @@ async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>
         let plan = media::plan(&f.path, &f.stem, &keys, &tools).map_err(err)?;
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
-        let chans: Vec<u8> = ch.into_iter().collect();
         let cancel = flag_fn(&flag);
+        let chans: Vec<u8> = ch.into_iter().collect();
         media::render(&f.path, &f.stem, &plan, &tools, &out, Container::Preview, Some(&chans), &label_fn, &cancel).map_err(err)?;
         st.prune_cache();
         Ok(PlayInfo { path: out.to_string_lossy().into_owned(), codec: ext.into(), plan: plan.label, channel: ch, cached: false })
@@ -163,7 +164,7 @@ struct ExportProgress {
 }
 
 #[tauri::command]
-fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String, skip_existing: bool) -> Result<String, String> {
+fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String, skip_existing: bool, include_bgm: bool, music_files: bool) -> Result<String, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
     let (job, flag) = st.new_job();
@@ -187,18 +188,135 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
             let r = (|| -> anyhow::Result<bool> {
                 let f = st.find_file(id, rel).ok_or_else(|| anyhow::anyhow!("not in library"))?;
                 let out = Path::new(&out_dir).join(format!("{}.{ext}", f.stem));
+                if music_files {
+                    music::export_cutscene_music(&st, id, rel, &f.stem, Path::new(&out_dir), skip_existing, &cancel)?;
+                }
                 if skip_existing && out.is_file() {
                     return Ok(false);
                 }
                 let keys = st.keys.read().clone();
                 let plan = media::plan(&f.path, &f.stem, &keys, &tools)?;
-                media::render(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &cancel)?;
+                let work = st.data_dir.join("music").join("work").join(format!("export-{}", id.slug()));
+                let extra: Vec<_> = if include_bgm { music::bgm_track(&st, id, rel, &work, &work.join("bgm.wav"), &cancel)?.into_iter().collect() } else { vec![] };
+                let r = media::render_with(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &extra, &cancel);
+                let _ = std::fs::remove_dir_all(&work);
+                r?;
                 Ok(true)
             })();
             match r {
                 Ok(true) => p.ok += 1,
                 Ok(false) => p.skipped += 1,
                 Err(e) => p.failed.push(format!("{rel}: {e}")),
+            }
+            p.done += 1;
+        }
+        p.finished = true;
+        p.current.clear();
+        let _ = app.emit("export-progress", p);
+        st.jobs.lock().remove(&job);
+    });
+    Ok(job_id)
+}
+
+#[tauri::command]
+async fn list_music(st: St<'_>, game: String) -> Result<music::MusicList, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || music::list(&st, id)).await.map_err(err)
+}
+
+/// Start (or continue) the music analysis for a game in the background.
+#[tauri::command]
+fn analyze_music(app: AppHandle, st: St, game: String) -> Result<(), String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    std::thread::spawn(move || {
+        if let Err(e) = music::analyze(&app, &st, id) {
+            let _ = app.emit("log", format!("music analysis {} failed: {e}", id.slug()));
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn prepare_music(st: St<'_>, game: String, key: String) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = music::prepare(&st, id, &key).map_err(err)?;
+        st.prune_cache();
+        Ok(p.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Clean BGM of a cutscene as an audio file, played in sync with the preview.
+#[tauri::command]
+async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = st.find_file(id, &rel).ok_or("file not in library (rescan)")?;
+        let out = st.cache_path(id, &f, Some(music::BGM_CHANNEL), "webm");
+        if out.is_file() {
+            return Ok(out.to_string_lossy().into_owned());
+        }
+        let work = st.data_dir.join("music").join("work").join(format!("play-{}", id.slug()));
+        let r = (|| -> Result<(), String> {
+            let (wav, _) = music::bgm_track(&st, id, &rel, &work, &work.join("bgm.wav"), &|| false).map_err(err)?.ok_or("no music found for this cutscene")?;
+            let tools = st.tools();
+            std::fs::create_dir_all(out.parent().unwrap()).map_err(err)?;
+            let part = out.with_extension("part.webm");
+            let mut cmd = std::process::Command::new(&tools.ffmpeg);
+            cmd.args(["-y", "-nostdin", "-v", "error", "-i"]).arg(&wav).args(["-c:a", "libopus", "-b:a", "160k"]).arg(&part);
+            media::run(&mut cmd, &|| false).map_err(err)?;
+            std::fs::rename(&part, &out).map_err(err)
+        })();
+        let _ = std::fs::remove_dir_all(&work);
+        r?;
+        st.prune_cache();
+        Ok(out.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn set_music_label(st: St, game: String, key: String, label: String) -> Result<(), String> {
+    let id = parse_game(&game)?;
+    {
+        let mut s = st.settings.write();
+        let k = music::label_key(id, &key);
+        if label.trim().is_empty() {
+            s.music_labels.remove(&k);
+        } else {
+            s.music_labels.insert(k, label.trim().to_string());
+        }
+    }
+    st.save_settings().map_err(err)
+}
+
+#[tauri::command]
+fn export_music(app: AppHandle, st: St, game: String, keys: Vec<String>, out_dir: String, format: String, skip_existing: bool) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    let (job, flag) = st.new_job();
+    let job_id = job.clone();
+    std::thread::spawn(move || {
+        let cancel = flag_fn(&flag);
+        let mut p = ExportProgress { job: job.clone(), done: 0, total: keys.len(), current: String::new(), ok: 0, skipped: 0, failed: vec![], finished: false, out_dir: out_dir.clone() };
+        let _ = std::fs::create_dir_all(&out_dir);
+        for key in &keys {
+            if cancel() {
+                break;
+            }
+            p.current = key.clone();
+            let _ = app.emit("export-progress", p.clone());
+            match music::export(&st, id, key, Path::new(&out_dir), &format, skip_existing, &cancel) {
+                Ok(Some(_)) => p.ok += 1,
+                Ok(None) => p.skipped += 1,
+                Err(e) => p.failed.push(format!("{key}: {e}")),
             }
             p.done += 1;
         }
@@ -336,11 +454,54 @@ pub fn refresh_catalog(st: &AppState) -> Result<usize, String> {
     Err(format!("download failed: {last}"))
 }
 
+const HISTORY_URLS: &[(&str, bool)] = &[
+    ("https://raw.githubusercontent.com/Furina1027/hoyo-files/main/pkg_version/usm/hkrpg_history.json", false),
+    ("https://api.github.com/repos/Furina1027/hoyo-files/contents/pkg_version/usm/hkrpg_history.json", true),
+];
+
+/// Download the per-file release history used for version labels. Kept only
+/// if it parses and covers a real install's worth of files.
+pub fn refresh_history(st: &AppState) -> Result<usize, String> {
+    let dst = st.history_path(GameId::Hsr).ok_or("no history for this game")?;
+    let mut last = String::new();
+    for (url, api) in HISTORY_URLS {
+        let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(60)).set("User-Agent", "laygu-viewer");
+        if *api {
+            req = req.set("Accept", "application/vnd.github.raw");
+        }
+        match req.call() {
+            Ok(resp) => {
+                let body = resp.into_string().map_err(err)?;
+                let n = usm_core::history::History::parse(&body).map_or(0, |h| h.len());
+                if n < 200 {
+                    last = format!("{url}: history shape not recognised");
+                    continue;
+                }
+                std::fs::create_dir_all(dst.parent().unwrap()).map_err(err)?;
+                let tmp = dst.with_extension("json.tmp");
+                std::fs::write(&tmp, body).map_err(err)?;
+                std::fs::rename(&tmp, &dst).map_err(err)?;
+                return Ok(n);
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("download failed: {last}"))
+}
+
+/// Refresh the history when missing or a day old; true if it changed.
+fn history_stale(st: &AppState) -> bool {
+    let Some(p) = st.history_path(GameId::Hsr) else { return false };
+    let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    age.map_or(true, |a| a > std::time::Duration::from_secs(24 * 3600))
+}
+
 #[tauri::command]
 async fn refresh_keys(st: St<'_>) -> Result<KeyInfo, String> {
     let st = st.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         refresh_catalog(&st)?;
+        let _ = refresh_history(&st);
         // keys changed: allow failed thumbnails to retry
         st.thumbs.failed.lock().clear();
         Ok(key_info_of(&st))
@@ -412,6 +573,11 @@ fn main() {
                     scan_and_emit(&handle, &st, id, "startup");
                 }
                 hub.rearm(&st);
+                // version labels: fetch the release history in the background,
+                // then re-label without waiting for the next file change
+                if history_stale(&st) && refresh_history(&st).is_ok() {
+                    scan_and_emit(&handle, &st, GameId::Hsr, "history");
+                }
             });
             Ok(())
         })
@@ -431,7 +597,13 @@ fn main() {
             refresh_keys,
             reveal,
             ui_log,
-            clear_cache
+            clear_cache,
+            list_music,
+            analyze_music,
+            prepare_music,
+            set_music_label,
+            prepare_bgm,
+            export_music
         ])
         .run(tauri::generate_context!())
         .expect("error while running Laygu Viewer");

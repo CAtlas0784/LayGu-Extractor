@@ -86,6 +86,9 @@ impl GameId {
             (GameId::Hsr, 1) => ("eng".into(), "English".into()),
             (GameId::Hsr, 2) => ("jpn".into(), "Japanese".into()),
             (GameId::Hsr, 3) => ("kor".into(), "Korean".into()),
+            // TODO(human): Nexus Anima ships 4 ADX voice tracks on channels 1–4 with no
+            // language table. Listen to one cutscene per track and map them here, e.g.
+            // (GameId::NexusAnima, 1) => ("chi".into(), "Chinese".into()),
             (_, c) => ("und".into(), format!("Track {c}")),
         }
     }

@@ -45,6 +45,55 @@ export interface Item {
   caption: string | null;
   thumb: string | null;
   thumb_failed: boolean;
+  /** Music tracks heard in this cutscene. */
+  music: MusicMatch[];
+  /** Track keys whose length equals the video's: a guess for music the game plays separately. */
+  music_possible: string[];
+  music_analyzed: boolean;
+}
+
+export interface MusicMatch {
+  track: string;
+  score: number;
+  /** seconds into the cutscene */
+  at: number;
+  until: number;
+  /** seconds into the music track */
+  track_at: number;
+}
+
+export interface UsedIn {
+  rel: string;
+  name: string;
+  at: number;
+  until: number;
+  track_at: number;
+  /** Linked by equal length only. */
+  possible: boolean;
+}
+
+export interface MusicItem {
+  key: string;
+  pck: string;
+  id: number;
+  seconds: number;
+  channels: number;
+  label: string | null;
+  used_in: UsedIn[];
+}
+
+export interface MusicProgress {
+  game: GameSlug;
+  phase: 'index' | 'match' | 'done';
+  done: number;
+  total: number;
+}
+
+export interface MusicList {
+  tracks: MusicItem[];
+  analyzed: number;
+  cutscenes: number;
+  busy: MusicProgress | null;
 }
 
 export interface PlayInfo {
@@ -66,6 +115,10 @@ export interface Settings {
   export_dir: string | null;
   export_format: 'mp4' | 'mkv';
   export_skip_existing: boolean;
+  export_bgm_track: boolean;
+  export_music_files: boolean;
+  auto_music: boolean;
+  music_labels: Record<string, string>;
   auto_watch: boolean;
   prefetch_thumbs: boolean;
   cache_limit_gb: number;
@@ -123,8 +176,16 @@ export const api = {
   requestThumbs: (game: GameSlug, rels: string[]) => invoke<void>('request_thumbs', { game, rels }),
   preparePlay: (game: GameSlug, rel: string, channel: number | null) =>
     invoke<PlayInfo>('prepare_play', { game, rel, channel }),
-  exportItems: (game: GameSlug, rels: string[], outDir: string, format: 'mp4' | 'mkv', skipExisting: boolean) =>
-    invoke<string>('export_items', { game, rels, outDir, format, skipExisting }),
+  exportItems: (
+    game: GameSlug,
+    rels: string[],
+    outDir: string,
+    format: 'mp4' | 'mkv',
+    skipExisting: boolean,
+    includeBgm: boolean,
+    musicFiles: boolean,
+  ) => invoke<string>('export_items', { game, rels, outDir, format, skipExisting, includeBgm, musicFiles }),
+  prepareBgm: (game: GameSlug, rel: string) => invoke<string>('prepare_bgm', { game, rel }),
   cancelJob: (job: string) => invoke<void>('cancel_job', { job }),
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
@@ -134,6 +195,12 @@ export const api = {
   refreshKeys: () => invoke<KeyInfo>('refresh_keys'),
   reveal: (path: string) => invoke<void>('reveal', { path }),
   clearCache: (what: 'thumbs' | 'cache') => invoke<void>('clear_cache', { what }),
+  listMusic: (game: GameSlug) => invoke<MusicList>('list_music', { game }),
+  analyzeMusic: (game: GameSlug) => invoke<void>('analyze_music', { game }),
+  prepareMusic: (game: GameSlug, key: string) => invoke<string>('prepare_music', { game, key }),
+  setMusicLabel: (game: GameSlug, key: string, label: string) => invoke<void>('set_music_label', { game, key, label }),
+  exportMusic: (game: GameSlug, keys: string[], outDir: string, format: 'wav' | 'flac', skipExisting: boolean) =>
+    invoke<string>('export_music', { game, keys, outDir, format, skipExisting }),
   log: (msg: string) => invoke<void>('ui_log', { msg }).catch(() => {}),
 };
 
@@ -166,3 +233,11 @@ export function compareVersions(a: string, b: string): number {
   }
   return 0;
 }
+
+export function formatTime(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Display name of a music track: the user's label, else "BGM <id>". */
+export const trackTitle = (t: { label: string | null; id: number }) => t.label ?? `BGM ${t.id}`;
