@@ -192,8 +192,9 @@ pub fn music_packages(game: GameId, data_dir: &Path) -> Vec<PathBuf> {
                 continue;
             }
             let keep = match game {
-                // HSR splits music into its own Music<N>.pck packages.
-                GameId::Hsr => name.starts_with("Music"),
+                // HSR splits music into its own Music<N>.pck packages; music
+                // shipped in a patch lands in Persistent/Extra.pck.
+                GameId::Hsr => name.starts_with("Music") || name.eq_ignore_ascii_case("Extra.pck"),
                 // Nexus Anima mixes music into its streamed packages.
                 GameId::NexusAnima => name.contains("Stream"),
             };
