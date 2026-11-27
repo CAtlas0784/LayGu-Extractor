@@ -312,6 +312,10 @@ fn main() -> Result<()> {
                 println!("   {:<40} score {:>5}  query {:>6.1}-{:>6.1}s  track @ {:>6.1}s", m.track, m.score, m.at, m.until, m.track_at);
             }
         }
+        Some("timing") => {
+            let p = PathBuf::from(pos.get(1).context("file")?);
+            println!("{:?}", usm::video_timing(&p));
+        }
         Some("thumb") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             let out = PathBuf::from(pos.get(2).context("out")?);

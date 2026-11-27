@@ -276,6 +276,24 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
                     );
                   })}
                 </ul>
+              ) : item.music_possible.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  <div className="text-[11px] leading-relaxed text-fg-3">{t.possibleMusicHint}</div>
+                  <ul className="flex flex-col gap-1">
+                    {item.music_possible.map((k) => {
+                      const tr = tracks.get(k);
+                      return (
+                        <li key={k} className="rounded-lg border border-dashed border-white/10 px-3 py-2">
+                          <button onClick={() => onOpenMusic(k)} className="flex w-full items-center gap-1.5 text-left text-[13px] hover:text-accent" title={t.openInMusic}>
+                            <Music2 size={13} className="shrink-0 text-fg-3" />
+                            <span className="truncate">{tr ? trackTitle(tr) : k}</span>
+                          </button>
+                          <div className="mt-0.5 text-[11px] text-fg-3">{t.possibleMusic}</div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               ) : (
                 <div className="text-xs leading-relaxed text-fg-3">{item.music_analyzed ? t.noMusicFound : t.notAnalyzedYet}</div>
               )}

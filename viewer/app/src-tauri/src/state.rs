@@ -179,6 +179,15 @@ impl AppState {
         v
     }
 
+    /// Where the downloaded release history of a game's videos is kept.
+    pub fn history_path(&self, id: GameId) -> Option<PathBuf> {
+        (id == GameId::Hsr).then(|| self.data_dir.join("keys").join("hkrpg_history.json"))
+    }
+
+    pub fn history(&self, id: GameId) -> Option<usm_core::history::History> {
+        self.history_path(id).and_then(|p| usm_core::history::History::load(&p)).filter(|h| !h.is_empty())
+    }
+
     pub fn reload_keys(&self) {
         *self.keys.write() = KeyStore::load(self.key_dirs());
     }
@@ -299,6 +308,16 @@ impl AppState {
             let kv = |stem: &str| if id == GameId::Hsr { keys.first_version(stem) } else { None };
             library.update(&files, install.version.as_deref(), &kv)
         };
+        // Release history (hoyo-files) dates each file exactly, including the
+        // versions the local evidence above cannot tell apart.
+        if let Some(h) = self.history(id) {
+            for f in &files {
+                if let (Some(d), Some(e)) = (h.date(&f.rel, f.size), library.entries.get_mut(&f.rel)) {
+                    e.first_seen_version = Some(d.first);
+                    e.changed_version = d.changed;
+                }
+            }
+        }
         // inspect files whose header facts are not cached yet (4 threads)
         let todo: Vec<&VideoFile> = files
             .iter()
@@ -375,6 +394,7 @@ impl AppState {
                     thumb: thumb.is_file().then(|| thumb.to_string_lossy().into_owned()),
                     thumb_failed: self.thumbs.failed.lock().contains(&(id, f.rel.clone())),
                     music: crate::music::for_cutscene(&music, &f.rel),
+                    music_possible: crate::music::possible_for(&music, &f.rel),
                     music_analyzed: music.cutscenes.get(&f.rel).is_some_and(|a| a.size == f.size && a.mtime == f.mtime),
                 }
             })
@@ -485,5 +505,7 @@ pub struct Item {
     pub thumb_failed: bool,
     /// Music tracks heard in this cutscene (from the music analysis).
     pub music: Vec<usm_core::fingerprint::Match>,
+    /// Track keys that only match the video length (a guess, see music.rs).
+    pub music_possible: Vec<String>,
     pub music_analyzed: bool,
 }

@@ -47,6 +47,8 @@ export interface Item {
   thumb_failed: boolean;
   /** Music tracks heard in this cutscene. */
   music: MusicMatch[];
+  /** Track keys whose length equals the video's: a guess for music the game plays separately. */
+  music_possible: string[];
   music_analyzed: boolean;
 }
 
@@ -66,6 +68,8 @@ export interface UsedIn {
   at: number;
   until: number;
   track_at: number;
+  /** Linked by equal length only. */
+  possible: boolean;
 }
 
 export interface MusicItem {

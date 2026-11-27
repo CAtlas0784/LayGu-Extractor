@@ -4,6 +4,7 @@
 pub mod crypto;
 pub mod fingerprint;
 pub mod games;
+pub mod history;
 pub mod keys;
 pub mod library;
 pub mod media;

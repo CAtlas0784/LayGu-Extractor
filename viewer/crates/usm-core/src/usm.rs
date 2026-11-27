@@ -323,6 +323,77 @@ pub fn demux_to_dir(
     Ok(DemuxResult { video_path, video_codec, video_packets: packets, audio: tracks, first_packet_clean: first_clean })
 }
 
+/// Video length from the `@SFV` header table: (total_frames, framerate_n, framerate_d).
+/// Present in every USM, with or without audio.
+pub fn video_timing(path: &Path) -> Option<(u32, u32, u32)> {
+    let mut r = ChunkReader::open(path).ok()?;
+    for _ in 0..64 {
+        let c = r.next_chunk().ok()??;
+        if c.is_video() && c.payload_type() == 1 {
+            let row = utf_first_row(&c.body[c.payload_range()])?;
+            let get = |k: &str| row.iter().find(|(n, _)| n == k).map(|(_, v)| *v as u32);
+            return Some((get("total_frames")?, get("framerate_n")?, get("framerate_d").unwrap_or(1)));
+        }
+    }
+    None
+}
+
+/// Integer columns of the first row of a CRI `@UTF` table.
+fn utf_first_row(b: &[u8]) -> Option<Vec<(String, u64)>> {
+    if b.get(..4)? != b"@UTF" {
+        return None;
+    }
+    let size = u32::from_be_bytes(b.get(4..8)?.try_into().ok()?) as usize;
+    let t = b.get(8..8 + size)?;
+    let be16 = |o: usize| t.get(o..o + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as usize);
+    let be32 = |o: usize| t.get(o..o + 4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize);
+    let (rows_off, str_off) = (be16(2)?, be32(4)?);
+    let ncol = be16(16)?;
+    let name = |o: usize| -> Option<String> {
+        let s = t.get(str_off + o..)?;
+        Some(String::from_utf8_lossy(&s[..s.iter().position(|&c| c == 0)?]).into_owned())
+    };
+    let width = |ty: u8| match ty {
+        0 | 1 => Some(1),
+        2 | 3 => Some(2),
+        4 | 5 | 8 | 0xA => Some(4),
+        6 | 7 | 0xB => Some(8),
+        _ => None,
+    };
+    let int = |raw: &[u8], ty: u8| -> Option<u64> {
+        Some(match ty {
+            0 | 1 => raw[0] as u64,
+            2 | 3 => u16::from_be_bytes([raw[0], raw[1]]) as u64,
+            4 | 5 => u32::from_be_bytes(raw.try_into().ok()?) as u64,
+            6 | 7 => u64::from_be_bytes(raw.try_into().ok()?),
+            _ => return None,
+        })
+    };
+    let (mut p, mut q, mut out) = (24usize, rows_off, Vec::new());
+    for _ in 0..ncol {
+        let fl = *t.get(p)?;
+        let col = name(be32(p + 1)?)?;
+        p += 5;
+        let (st, ty) = (fl & 0xF0, fl & 0x0F);
+        let w = width(ty)?;
+        let raw = match st {
+            0x30 => {
+                p += w;
+                t.get(p - w..p)?
+            }
+            0x50 => {
+                q += w;
+                t.get(q - w..q)?
+            }
+            _ => continue,
+        };
+        if let Some(v) = int(raw, ty) {
+            out.push((col, v));
+        }
+    }
+    Some(out)
+}
+
 /// Cheap header facts used by the scanner (reads only the first chunks).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsmInfo {

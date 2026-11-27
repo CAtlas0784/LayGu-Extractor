@@ -383,7 +383,7 @@ function Detail({
         ) : (
           <ul className="flex flex-col gap-1">
             {m.used_in.map((u) => (
-              <li key={u.rel} className="rounded-lg bg-white/[0.03] px-3 py-2">
+              <li key={u.rel} className={cn('rounded-lg px-3 py-2', u.possible ? 'border border-dashed border-white/10' : 'bg-white/[0.03]')}>
                 <button
                   onClick={() => {
                     audio.current?.pause();
@@ -393,9 +393,13 @@ function Detail({
                   {u.name}
                 </button>
                 <div className="mt-0.5 flex items-center gap-2 text-[11px] text-fg-3">
-                  <span className="tabular-nums">
-                    {formatTime(u.at)}–{formatTime(u.until)}
-                  </span>
+                  {u.possible ? (
+                    <span title={t.possibleMusicHint}>{t.possibleMusic}</span>
+                  ) : (
+                    <span className="tabular-nums">
+                      {formatTime(u.at)}–{formatTime(u.until)}
+                    </span>
+                  )}
                   <span>·</span>
                   <button onClick={() => play(u.track_at)} className="hover:text-fg">
                     {t.trackAt} {formatTime(u.track_at)}

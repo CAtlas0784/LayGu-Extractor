@@ -22,7 +22,7 @@ use usm_core::wwise::{self, MusicTrack};
 use crate::state::AppState;
 
 /// Bump when the fingerprint or matching rules change: re-analyses everything.
-const FP_VERSION: u32 = 1;
+const FP_VERSION: u32 = 2;
 /// Aligned hits needed to call it a match. Unrelated audio scores ~15-35
 /// against these indexes; real matches score in the hundreds.
 pub const MIN_SCORE: u32 = 60;
@@ -32,6 +32,9 @@ pub struct Analyzed {
     pub size: u64,
     pub mtime: u64,
     pub matches: Vec<Match>,
+    /// Video length from the USM header: (frames, framerate_n, framerate_d).
+    #[serde(default)]
+    pub timing: Option<(u32, u32, u32)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -41,6 +44,10 @@ pub struct Links {
     pub index_sig: String,
     /// rel path -> result
     pub cutscenes: BTreeMap<String, Analyzed>,
+    /// rel path -> track keys whose length equals the video's to the sample.
+    /// A guess for cutscenes whose music the game plays separately.
+    #[serde(default)]
+    pub possible: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +66,8 @@ pub struct UsedIn {
     pub at: f64,
     pub until: f64,
     pub track_at: f64,
+    /// Linked by equal length only, not heard in the cutscene audio.
+    pub possible: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,7 +219,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         idx.finish();
         std::fs::create_dir_all(ipath.parent().unwrap())?;
         idx.save(&ipath)?;
-        links = Links { version: FP_VERSION, index_sig: sig, cutscenes: BTreeMap::new() };
+        links = Links { version: FP_VERSION, index_sig: sig, cutscenes: BTreeMap::new(), possible: BTreeMap::new() };
         save_links(st, id, &links)?;
         idx
     };
@@ -224,6 +233,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         .collect();
     links.cutscenes.retain(|rel, _| files.iter().any(|f| &f.rel == rel));
     if todo.is_empty() {
+        links.possible = length_links(&links, &files, &wwise::scan_music(id, &dir));
         save_links(st, id, &links)?;
         return Ok(());
     }
@@ -242,10 +252,11 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
                     Ok(tracks) => tracks.first().map(|(_, q)| index.search(q, MIN_SCORE)).unwrap_or_default(),
                     Err(_) => Vec::new(),
                 };
+                let timing = usm_core::usm::video_timing(&f.path);
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 {
                     let mut l = links.lock();
-                    l.cutscenes.insert(f.rel.clone(), Analyzed { size: f.size, mtime: f.mtime, matches });
+                    l.cutscenes.insert(f.rel.clone(), Analyzed { size: f.size, mtime: f.mtime, matches, timing });
                     if d % 25 == 0 {
                         let _ = save_links(st, id, &l);
                     }
@@ -256,10 +267,52 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
             });
         }
     });
-    save_links(st, id, &links.into_inner())?;
+    let mut links = links.into_inner();
+    links.possible = length_links(&links, &files, &wwise::scan_music(id, &dir));
+    save_links(st, id, &links)?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }
+
+/// Cutscenes the game scores separately often get music cut to the exact
+/// video length. Equal length alone is weak evidence (round lengths like
+/// 15 s or 20 s collide), so this keeps only distinctive cases.
+fn length_links(links: &Links, files: &[games::VideoFile], tracks: &[MusicTrack]) -> BTreeMap<String, Vec<String>> {
+    let mut by_len: HashMap<u64, Vec<&str>> = HashMap::new();
+    for t in tracks {
+        by_len.entry(t.info.samples as u64 * 1_000_000 / t.info.sample_rate.max(1) as u64).or_default().push(&t.key);
+    }
+    let mut cand: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in files {
+        let Some(a) = links.cutscenes.get(&f.rel) else { continue };
+        let Some((frames, n, d)) = a.timing else { continue };
+        if !a.matches.is_empty() || frames == 0 || n == 0 {
+            continue; // the fingerprint already heard the real music
+        }
+        let micros = frames as u64 * d as u64 * 1_000_000 / n as u64;
+        if let Some(keys) = by_len.get(&micros) {
+            cand.insert(f.rel.clone(), keys.iter().map(|k| k.to_string()).collect());
+        }
+    }
+    // Male/female versions of one scene count once ("CS_X_m" / "CS_X_f" -> "CS_X").
+    let group = |rel: &str| {
+        let stem = rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(".usm");
+        stem.strip_suffix("_m").or_else(|| stem.strip_suffix("_f")).unwrap_or(stem).to_ascii_lowercase()
+    };
+    let mut scenes_per_track: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    for (rel, keys) in &cand {
+        for k in keys {
+            scenes_per_track.entry(k.clone()).or_default().insert(group(rel));
+        }
+    }
+    // A track "matching" many unrelated scenes is a round length, not authorship;
+    // a scene with many same-length tracks says nothing about which one plays.
+    let shared = |k: &str| scenes_per_track.get(k).map_or(0, |s| s.len()) > MAX_SCENES_PER_TRACK;
+    cand.into_iter().filter(|(_, keys)| keys.len() <= MAX_CANDIDATES && !keys.iter().any(|k| shared(k))).collect()
+}
+
+const MAX_SCENES_PER_TRACK: usize = 2;
+const MAX_CANDIDATES: usize = 2;
 
 fn worker_count() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8)
@@ -286,6 +339,21 @@ pub fn list(st: &AppState, id: GameId) -> MusicList {
                 at: m.at,
                 until: m.until,
                 track_at: m.track_at,
+                possible: false,
+            });
+        }
+    }
+    let lengths: HashMap<&str, f64> = links.cutscenes.iter().filter_map(|(r, a)| a.timing.map(|(f, n, d)| (r.as_str(), f as f64 * d as f64 / n.max(1) as f64))).collect();
+    for (rel, keys) in &links.possible {
+        let until = lengths.get(rel.as_str()).copied().unwrap_or(0.0);
+        for k in keys {
+            used.entry(k.as_str()).or_default().push(UsedIn {
+                rel: rel.clone(),
+                name: names.get(rel).cloned().unwrap_or_else(|| rel.clone()),
+                at: 0.0,
+                until,
+                track_at: 0.0,
+                possible: true,
             });
         }
     }
@@ -304,6 +372,11 @@ pub fn list(st: &AppState, id: GameId) -> MusicList {
         .collect();
     let cutscenes = st.games.read().get(&id).map_or(0, |g| g.files.len());
     MusicList { tracks, analyzed: links.cutscenes.len().min(cutscenes), cutscenes, busy: st.music_busy.get(id) }
+}
+
+/// Tracks linked to one cutscene by equal length only.
+pub fn possible_for(links: &Links, rel: &str) -> Vec<String> {
+    links.possible.get(rel).cloned().unwrap_or_default()
 }
 
 /// Music matched in one cutscene.

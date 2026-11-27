@@ -454,11 +454,54 @@ pub fn refresh_catalog(st: &AppState) -> Result<usize, String> {
     Err(format!("download failed: {last}"))
 }
 
+const HISTORY_URLS: &[(&str, bool)] = &[
+    ("https://raw.githubusercontent.com/Furina1027/hoyo-files/main/pkg_version/usm/hkrpg_history.json", false),
+    ("https://api.github.com/repos/Furina1027/hoyo-files/contents/pkg_version/usm/hkrpg_history.json", true),
+];
+
+/// Download the per-file release history used for version labels. Kept only
+/// if it parses and covers a real install's worth of files.
+pub fn refresh_history(st: &AppState) -> Result<usize, String> {
+    let dst = st.history_path(GameId::Hsr).ok_or("no history for this game")?;
+    let mut last = String::new();
+    for (url, api) in HISTORY_URLS {
+        let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(60)).set("User-Agent", "laygu-viewer");
+        if *api {
+            req = req.set("Accept", "application/vnd.github.raw");
+        }
+        match req.call() {
+            Ok(resp) => {
+                let body = resp.into_string().map_err(err)?;
+                let n = usm_core::history::History::parse(&body).map_or(0, |h| h.len());
+                if n < 200 {
+                    last = format!("{url}: history shape not recognised");
+                    continue;
+                }
+                std::fs::create_dir_all(dst.parent().unwrap()).map_err(err)?;
+                let tmp = dst.with_extension("json.tmp");
+                std::fs::write(&tmp, body).map_err(err)?;
+                std::fs::rename(&tmp, &dst).map_err(err)?;
+                return Ok(n);
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("download failed: {last}"))
+}
+
+/// Refresh the history when missing or a day old; true if it changed.
+fn history_stale(st: &AppState) -> bool {
+    let Some(p) = st.history_path(GameId::Hsr) else { return false };
+    let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    age.map_or(true, |a| a > std::time::Duration::from_secs(24 * 3600))
+}
+
 #[tauri::command]
 async fn refresh_keys(st: St<'_>) -> Result<KeyInfo, String> {
     let st = st.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         refresh_catalog(&st)?;
+        let _ = refresh_history(&st);
         // keys changed: allow failed thumbnails to retry
         st.thumbs.failed.lock().clear();
         Ok(key_info_of(&st))
@@ -530,6 +573,11 @@ fn main() {
                     scan_and_emit(&handle, &st, id, "startup");
                 }
                 hub.rearm(&st);
+                // version labels: fetch the release history in the background,
+                // then re-label without waiting for the next file change
+                if history_stale(&st) && refresh_history(&st).is_ok() {
+                    scan_and_emit(&handle, &st, GameId::Hsr, "history");
+                }
             });
             Ok(())
         })
