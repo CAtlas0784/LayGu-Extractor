@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod media_protocol;
+mod music;
 mod state;
 mod workers;
 
@@ -199,6 +200,85 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
                 Ok(true) => p.ok += 1,
                 Ok(false) => p.skipped += 1,
                 Err(e) => p.failed.push(format!("{rel}: {e}")),
+            }
+            p.done += 1;
+        }
+        p.finished = true;
+        p.current.clear();
+        let _ = app.emit("export-progress", p);
+        st.jobs.lock().remove(&job);
+    });
+    Ok(job_id)
+}
+
+#[tauri::command]
+async fn list_music(st: St<'_>, game: String) -> Result<music::MusicList, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || music::list(&st, id)).await.map_err(err)
+}
+
+/// Start (or continue) the music analysis for a game in the background.
+#[tauri::command]
+fn analyze_music(app: AppHandle, st: St, game: String) -> Result<(), String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    std::thread::spawn(move || {
+        if let Err(e) = music::analyze(&app, &st, id) {
+            let _ = app.emit("log", format!("music analysis {} failed: {e}", id.slug()));
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn prepare_music(st: St<'_>, game: String, key: String) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = music::prepare(&st, id, &key).map_err(err)?;
+        st.prune_cache();
+        Ok(p.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn set_music_label(st: St, game: String, key: String, label: String) -> Result<(), String> {
+    let id = parse_game(&game)?;
+    {
+        let mut s = st.settings.write();
+        let k = music::label_key(id, &key);
+        if label.trim().is_empty() {
+            s.music_labels.remove(&k);
+        } else {
+            s.music_labels.insert(k, label.trim().to_string());
+        }
+    }
+    st.save_settings().map_err(err)
+}
+
+#[tauri::command]
+fn export_music(app: AppHandle, st: St, game: String, keys: Vec<String>, out_dir: String, format: String, skip_existing: bool) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    let (job, flag) = st.new_job();
+    let job_id = job.clone();
+    std::thread::spawn(move || {
+        let cancel = flag_fn(&flag);
+        let mut p = ExportProgress { job: job.clone(), done: 0, total: keys.len(), current: String::new(), ok: 0, skipped: 0, failed: vec![], finished: false, out_dir: out_dir.clone() };
+        let _ = std::fs::create_dir_all(&out_dir);
+        for key in &keys {
+            if cancel() {
+                break;
+            }
+            p.current = key.clone();
+            let _ = app.emit("export-progress", p.clone());
+            match music::export(&st, id, key, Path::new(&out_dir), &format, skip_existing, &cancel) {
+                Ok(Some(_)) => p.ok += 1,
+                Ok(None) => p.skipped += 1,
+                Err(e) => p.failed.push(format!("{key}: {e}")),
             }
             p.done += 1;
         }
@@ -431,7 +511,12 @@ fn main() {
             refresh_keys,
             reveal,
             ui_log,
-            clear_cache
+            clear_cache,
+            list_music,
+            analyze_music,
+            prepare_music,
+            set_music_label,
+            export_music
         ])
         .run(tauri::generate_context!())
         .expect("error while running Laygu Viewer");

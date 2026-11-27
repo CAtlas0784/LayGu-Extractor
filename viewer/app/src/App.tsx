@@ -5,6 +5,11 @@ import {
   compareVersions,
   on,
   type ExportProgress,
+  formatBytes,
+  formatTime,
+  type MusicItem,
+  type MusicList,
+  type MusicProgress,
   type GameInfo,
   type GameSlug,
   type Item,
@@ -17,9 +22,11 @@ import { cn } from '@/lib/utils';
 import { Grid } from '@/components/Grid';
 import { Player } from '@/components/Player';
 import { ExportDialog } from '@/components/ExportDialog';
+import { MusicView } from '@/components/MusicView';
 import { SettingsView } from '@/components/SettingsView';
 
 type Page = 'library' | 'settings';
+type Tab = 'cutscenes' | 'music';
 type Sort = 'newest' | 'name' | 'size';
 interface Toast {
   id: number;
@@ -57,6 +64,12 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
   const [exportState, setExportState] = useState<ExportProgress | null>(null);
   const [exportList, setExportList] = useState<Item[] | null>(null);
   const [selectMode, setSelectMode] = useState(false);
+  const [tab, setTab] = useState<Tab>('cutscenes');
+  const [musicList, setMusicList] = useState<MusicList | null>(null);
+  const [focusMusic, setFocusMusic] = useState<string | null>(null);
+  const [startAt, setStartAt] = useState<number | undefined>(undefined);
+  const [musicExport, setMusicExport] = useState<MusicItem[] | null>(null);
+  const [musicFormat, setMusicFormat] = useState<'wav' | 'flac'>('flac');
   const [toasts, setToasts] = useState<Toast[]>([]);
   const lastClicked = useRef<string | null>(null);
   const gameRef = useRef(game);
@@ -69,6 +82,13 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
   }, []);
 
   const refreshGames = useCallback(() => api.listGames().then(setGames), []);
+  const refreshMusic = useCallback(
+    (g: GameSlug) =>
+      api.listMusic(g).then((m) => {
+        if (gameRef.current === g) setMusicList(m);
+      }),
+    [],
+  );
   const refreshItems = useCallback(
     (g: GameSlug) =>
       api.listItems(g).then((its) => {
@@ -93,8 +113,11 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
     setSelected(new Set());
     setCategory('all');
     setVersion('all');
+    setMusicList(null);
+    setFocusMusic(null);
     refreshItems(game);
-  }, [game, refreshItems]);
+    refreshMusic(game);
+  }, [game, refreshItems, refreshMusic]);
 
   // backend events: library diffs (startup/watcher/manual) and thumbnails
   useEffect(() => {
@@ -120,6 +143,15 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
           return next;
         });
       }),
+      on<MusicProgress>('music-progress', (p) => {
+        if (p.game !== gameRef.current) return;
+        setMusicList((m) => (m ? { ...m, busy: p.phase === 'done' ? null : p } : m));
+      }),
+      on<GameSlug>('music-updated', (g) => {
+        if (g !== gameRef.current) return;
+        refreshMusic(g);
+        refreshItems(g);
+      }),
       on<ExportProgress>('export-progress', (p) => {
         setExportState(p);
         if (p.finished) {
@@ -129,7 +161,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
     ];
     refreshGames();
     return () => subs.forEach((p) => p.then((u) => u()));
-  }, [refreshGames, refreshItems, toast, t]);
+  }, [refreshGames, refreshItems, refreshMusic, toast, t]);
 
   const current = games.find((g) => g.id === game);
 
@@ -224,6 +256,34 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
 
   const selecting = selectMode || selected.size > 0;
 
+  const trackMap = useMemo(() => new Map((musicList?.tracks ?? []).map((m) => [m.key, m])), [musicList]);
+
+  const openCutscene = (rel: string, at: number) => {
+    const it = items.find((i) => i.rel === rel);
+    if (!it) return;
+    setStartAt(at);
+    setActive(it);
+  };
+
+  const openMusic = (key: string) => {
+    setActive(null);
+    setTab('music');
+    setFocusMusic(null);
+    // a fresh value each time so the list scrolls again
+    setTimeout(() => setFocusMusic(key), 0);
+  };
+
+  const startMusicExport = async () => {
+    if (!musicExport || !settings.export_dir) return;
+    const keys = musicExport.map((m) => m.key);
+    setMusicExport(null);
+    try {
+      await api.exportMusic(game, keys, settings.export_dir, musicFormat, settings.export_skip_existing);
+    } catch (e) {
+      toast(String(e), 'bad');
+    }
+  };
+
   const step = (d: number) => {
     if (!active) return;
     const i = visible.findIndex((v) => v.rel === active.rel);
@@ -302,9 +362,11 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
               <div className="flex items-center gap-3">
                 <h1 className="text-xl font-semibold">{current?.title ?? t.library}</h1>
                 {current?.version && <span className="rounded-md bg-hover px-2 py-0.5 font-mono text-xs text-fg-2">v{current.version}</span>}
-                <span className="text-sm text-fg-3">
-                  {visible.length} / {items.length} {t.files}
-                </span>
+                {tab === 'cutscenes' && (
+                  <span className="text-sm text-fg-3">
+                    {visible.length} / {items.length} {t.files}
+                  </span>
+                )}
                 <button
                   onClick={rescan}
                   disabled={scanning}
@@ -314,6 +376,27 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
                   {scanning ? t.scanning : t.rescan}
                 </button>
               </div>
+              <nav className="-mb-1 flex gap-5 border-b border-white/[0.06] text-sm">
+                {(
+                  [
+                    ['cutscenes', t.tabCutscenes, items.length],
+                    ['music', t.tabMusic, musicList?.tracks.length],
+                  ] as const
+                ).map(([k, label, n]) => (
+                  <button
+                    key={k}
+                    onClick={() => setTab(k)}
+                    className={cn(
+                      '-mb-px flex items-center gap-1.5 border-b-2 pb-2 transition-colors',
+                      tab === k ? 'border-accent text-fg' : 'border-transparent text-fg-3 hover:text-fg-2',
+                    )}
+                  >
+                    {label}
+                    {n != null && <span className="text-xs tabular-nums text-fg-3">{n}</span>}
+                  </button>
+                ))}
+              </nav>
+              {tab === 'cutscenes' && (
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative w-72">
                   <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" />
@@ -394,8 +477,19 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
                   </button>
                 </div>
               </div>
+              )}
             </header>
 
+            {tab === 'music' ? (
+              <MusicView
+                game={game}
+                list={musicList}
+                focusKey={focusMusic}
+                onOpenCutscene={openCutscene}
+                onExport={setMusicExport}
+                onChanged={() => refreshMusic(game)}
+              />
+            ) : (
             <div className="min-h-0 flex-1">
               {visible.length === 0 && !scanning ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 text-fg-3">
@@ -404,9 +498,21 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
                   <div className="text-sm">{t.emptyBody}</div>
                 </div>
               ) : (
-                <Grid items={visible} selected={selected} selectMode={selecting} activeRel={active?.rel ?? null} onOpen={setActive} onToggle={onToggle} onVisible={onVisible} />
+                <Grid
+                  items={visible}
+                  selected={selected}
+                  selectMode={selecting}
+                  activeRel={active?.rel ?? null}
+                  onOpen={(it) => {
+                    setStartAt(undefined);
+                    setActive(it);
+                  }}
+                  onToggle={onToggle}
+                  onVisible={onVisible}
+                />
               )}
             </div>
+            )}
           </>
         )}
 
@@ -450,11 +556,29 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
 
         {exportList && (
           <ExportDialog
-            items={exportList}
+            names={exportList.map((i) => i.stem)}
+            summary={`${exportList.length} ${t.exportCount} · ${t.size} ${formatBytes(exportList.reduce((n, i) => n + i.size, 0))}`}
+            formats={['mp4', 'mkv'] as const}
+            format={settings.export_format}
+            onFormat={(f) => updateSettings({ ...settings, export_format: f })}
             settings={settings}
             onChange={updateSettings}
             onStart={startExport}
             onClose={() => setExportList(null)}
+          />
+        )}
+
+        {musicExport && (
+          <ExportDialog
+            names={musicExport.map((m) => m.label ?? `${m.pck.replace(/\.pck$/i, '')}_${m.id}`)}
+            summary={`${musicExport.length} ${t.exportCount} · ${formatTime(musicExport.reduce((n, m) => n + m.seconds, 0))}`}
+            formats={['flac', 'wav'] as const}
+            format={musicFormat}
+            onFormat={setMusicFormat}
+            settings={settings}
+            onChange={updateSettings}
+            onStart={startMusicExport}
+            onClose={() => setMusicExport(null)}
           />
         )}
 
@@ -481,6 +605,9 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
           onPreferChannel={(ch) => updateSettings({ ...settings, preferred_audio: { ...settings.preferred_audio, [game]: ch } })}
           onClose={() => setActive(null)}
           onExport={doExport}
+          startAt={startAt}
+          tracks={trackMap}
+          onOpenMusic={openMusic}
           onPrev={() => step(-1)}
           onNext={() => step(1)}
         />

@@ -140,6 +140,131 @@ fn main() -> Result<()> {
             let r = media::render(&p, &stem, &plan, &t, &out, container, None, &labels, &never)?;
             println!("ok {:?} audio={} in {:.1}s", r.video_codec, r.audio.len(), t0.elapsed().as_secs_f32());
         }
+        Some("music") => {
+            // usm music <game> [root]  -> list music tracks
+            let id = parse_game(pos.get(1).context("game")?)?;
+            let inst = games::detect(id, pos.get(2).map(Path::new)).context("game not found")?;
+            let tracks = usm_core::wwise::scan_music(id, &inst.data_dir);
+            let total: f64 = tracks.iter().map(|t| t.info.seconds()).sum();
+            for t in tracks.iter().take(10) {
+                println!("{:<40} {:>7.1}s {}ch", t.key, t.info.seconds(), t.info.channels);
+            }
+            println!("{} tracks, {:.1} hours", tracks.len(), total / 3600.0);
+        }
+        Some("music-index") => {
+            // usm music-index <game> <out.fp>
+            let id = parse_game(pos.get(1).context("game")?)?;
+            let out = PathBuf::from(pos.get(2).context("out file")?);
+            let inst = games::detect(id, None).context("game not found")?;
+            let tracks = usm_core::wwise::scan_music(id, &inst.data_dir);
+            let tools = tools();
+            let work = std::env::temp_dir().join("laygu-fp");
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let results = std::sync::Mutex::new(Vec::new());
+            let t0 = std::time::Instant::now();
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12);
+            std::thread::scope(|s| {
+                for w in 0..threads {
+                    let (tracks, tools, next, results) = (&tracks, &tools, &next, &results);
+                    let work = work.join(w.to_string());
+                    s.spawn(move || loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(t) = tracks.get(i) else { break };
+                        match usm_core::fingerprint::track_landmarks(t, tools, &work, &|| false) {
+                            Ok(r) => results.lock().unwrap().push((i, r)),
+                            Err(e) => eprintln!("{}: {e}", t.key),
+                        }
+                        if i % 100 == 0 {
+                            eprintln!("{i}/{}", tracks.len());
+                        }
+                    });
+                }
+            });
+            let mut results = results.into_inner().unwrap();
+            results.sort_by_key(|r| r.0);
+            let mut idx = usm_core::fingerprint::Index::default();
+            for (i, (marks, frames)) in results {
+                idx.add(tracks[i].key.clone(), &marks, frames);
+            }
+            idx.finish();
+            idx.save(&out)?;
+            println!("{} tracks, {} landmarks, {:.1}s", idx.tracks.len(), idx.len(), t0.elapsed().as_secs_f64());
+        }
+        Some("music-match") => {
+            // usm music-match <file.usm> <index.fp> [--keys DIR]
+            let p = PathBuf::from(pos.get(1).context("usm")?);
+            let idx = usm_core::fingerprint::Index::load(Path::new(pos.get(2).context("index")?))?;
+            let stem = usm_core::keys::stem_of(&p.to_string_lossy()).to_string();
+            let ks = KeyStore::load(key_dirs);
+            let t0 = std::time::Instant::now();
+            let q = usm_core::fingerprint::cutscene_landmarks(&p, &stem, &ks, &tools(), &std::env::temp_dir().join("laygu-fp"), &|| false)?;
+            if q.is_empty() {
+                println!("no audio");
+            }
+            println!("{:.1}s", t0.elapsed().as_secs_f64());
+            for (ch, q) in &q {
+                println!("-- channel {ch}: {} landmarks", q.len());
+                for m in idx.search(q, 15).iter().take(4) {
+                    println!("   {:<40} score {:>5}  cutscene {:>6.1}-{:>6.1}s  track @ {:>6.1}s", m.track, m.score, m.at, m.until, m.track_at);
+                }
+            }
+        }
+        Some("music-scan") => {
+            // usm music-scan <game> <index.fp> [min_score] --keys DIR : match every cutscene
+            let id = parse_game(pos.get(1).context("game")?)?;
+            let idx = usm_core::fingerprint::Index::load(Path::new(pos.get(2).context("index")?))?;
+            let min: u32 = pos.get(3).and_then(|s| s.parse().ok()).unwrap_or(80);
+            let inst = games::detect(id, None).context("game not found")?;
+            let files = games::scan(&inst);
+            let ks = KeyStore::load(key_dirs);
+            let tools = tools();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let (mut hits, mut silent, mut done) = (0usize, 0usize, 0usize);
+            let stats = std::sync::Mutex::new((&mut hits, &mut silent, &mut done));
+            std::thread::scope(|s| {
+                for w in 0..6 {
+                    let (files, idx, ks, tools, next, stats) = (&files, &idx, &ks, &tools, &next, &stats);
+                    s.spawn(move || loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(f) = files.get(i) else { break };
+                        let work = std::env::temp_dir().join(format!("laygu-fp-scan{w}"));
+                        let r = usm_core::fingerprint::cutscene_landmarks(&f.path, &f.stem, ks, tools, &work, &|| false);
+                        let mut st = stats.lock().unwrap();
+                        *st.2 += 1;
+                        match r {
+                            Ok(tracks) if tracks.is_empty() => *st.1 += 1,
+                            Ok(tracks) => {
+                                if let Some((_, q)) = tracks.first() {
+                                    for m in idx.search(q, min).iter().take(3) {
+                                        *st.0 += 1;
+                                        println!("{:<44} {:<36} score {:>5}  {:>6.1}-{:>6.1}s  track @ {:>6.1}s", f.stem, m.track, m.score, m.at, m.until, m.track_at);
+                                    }
+                                }
+                            }
+                            Err(e) => eprintln!("{}: {e}", f.stem),
+                        }
+                        if *st.2 % 100 == 0 {
+                            eprintln!("{}/{}", st.2, files.len());
+                        }
+                    });
+                }
+            });
+            println!("{} cutscenes, {} without audio, {} matches >= {min}", files.len(), silent, hits);
+        }
+        Some("music-query") => {
+            // usm music-query <audio file> <index.fp> [start_s] [len_s]  (pipeline self-check)
+            let p = PathBuf::from(pos.get(1).context("audio")?);
+            let idx = usm_core::fingerprint::Index::load(Path::new(pos.get(2).context("index")?))?;
+            let pcm = usm_core::fingerprint::pcm(&p, &tools(), &std::env::temp_dir().join("laygu-fp"), &|| false)?;
+            let sr = usm_core::fingerprint::SAMPLE_RATE as f64;
+            let a = pos.get(3).and_then(|s| s.parse::<f64>().ok()).map_or(0, |s| (s * sr) as usize).min(pcm.len());
+            let b = pos.get(4).and_then(|s| s.parse::<f64>().ok()).map_or(pcm.len(), |l| a + (l * sr) as usize).min(pcm.len());
+            let q = usm_core::fingerprint::landmarks(&pcm[a..b]);
+            println!("{} landmarks from {:.1}s of audio", q.len(), (b - a) as f64 / sr);
+            for m in idx.search(&q, 15).iter().take(5) {
+                println!("   {:<40} score {:>5}  query {:>6.1}-{:>6.1}s  track @ {:>6.1}s", m.track, m.score, m.at, m.until, m.track_at);
+            }
+        }
         Some("thumb") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             let out = PathBuf::from(pos.get(2).context("out")?);

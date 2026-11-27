@@ -2,8 +2,10 @@
 //! library tracking and the ffmpeg/vgmstream media pipeline.
 
 pub mod crypto;
+pub mod fingerprint;
 pub mod games;
 pub mod keys;
 pub mod library;
 pub mod media;
 pub mod usm;
+pub mod wwise;

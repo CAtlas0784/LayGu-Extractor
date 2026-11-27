@@ -15,5 +15,6 @@ hex = "0.4"
 walkdir = "2"
 memchr = "2"
 tempfile = "3"
+rustfft = "6"
 
 [dev-dependencies]

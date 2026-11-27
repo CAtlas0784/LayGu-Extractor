@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FolderOpen, Loader2, X, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
-import { api, fileUrl, formatBytes, type GameSlug, type Item, type PlayInfo } from '@/lib/api';
+import { Download, FolderOpen, Loader2, X, AlertTriangle, ChevronLeft, ChevronRight, Music2 } from 'lucide-react';
+import { api, fileUrl, formatBytes, formatTime, trackTitle, type GameSlug, type Item, type MusicItem, type PlayInfo } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -13,9 +13,14 @@ interface PlayerProps {
   onExport: (items: Item[]) => void;
   onPrev: () => void;
   onNext: () => void;
+  /** Seconds to start from (e.g. opened from a music track). */
+  startAt?: number;
+  /** Known music tracks by key, for names. */
+  tracks: Map<string, MusicItem>;
+  onOpenMusic: (key: string) => void;
 }
 
-export function Player({ game, item, preferredChannel, onPreferChannel, onClose, onExport, onPrev, onNext }: PlayerProps) {
+export function Player({ game, item, preferredChannel, onPreferChannel, onClose, onExport, onPrev, onNext, startAt, tracks, onOpenMusic }: PlayerProps) {
   const t = useT();
   const [play, setPlay] = useState<PlayInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,8 +51,15 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
 
   // new item resets the resume point; a language switch keeps it
   useEffect(() => {
-    resumeAt.current = 0;
-  }, [item.rel]);
+    resumeAt.current = startAt ?? 0;
+  }, [item.rel, startAt]);
+
+  const seek = (sec: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.currentTime = sec;
+    v.play();
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -145,6 +157,33 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
                     </button>
                   ))}
                 </div>
+              )}
+            </section>
+            <section>
+              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-3">{t.musicInCutscene}</h3>
+              {item.music.length > 0 ? (
+                <ul className="flex flex-col gap-1">
+                  {item.music.map((m) => {
+                    const tr = tracks.get(m.track);
+                    return (
+                      <li key={m.track} className="rounded-lg bg-white/[0.03] px-3 py-2">
+                        <button
+                          onClick={() => onOpenMusic(m.track)}
+                          className="flex w-full items-center gap-1.5 text-left text-[13px] hover:text-accent"
+                          title={t.openInMusic}
+                        >
+                          <Music2 size={13} className="shrink-0 text-accent" />
+                          <span className="truncate">{tr ? trackTitle(tr) : m.track}</span>
+                        </button>
+                        <button onClick={() => seek(m.at)} className="mt-0.5 text-[11px] tabular-nums text-fg-3 hover:text-fg" title={t.playFrom}>
+                          {formatTime(m.at)}–{formatTime(m.until)}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="text-xs leading-relaxed text-fg-3">{item.music_analyzed ? t.noMusicFound : t.notAnalyzedYet}</div>
               )}
             </section>
             <section>

@@ -45,6 +45,7 @@ The app finds the games itself under HoYoPlay and Program Files on every drive.
 | **Patch tracking** | Remembers every file it has seen, rescans when game files change, tags and filters what is new |
 | **Smooth grid** | Renders only the rows on screen, so thousands of files scroll cleanly; thumbnails are built in the background and cached |
 | **Built-in player** | Decrypts and plays as MP4 / WebM, switch audio instantly |
+| **Music page** | Every track from the game's Wwise packages: play it in the app, name it, export FLAC / WAV, and see which cutscenes use it and when |
 | **Batch export** | Select mode with select all / select new, MP4 or MKV with every audio language, skips files already exported |
 | **Decryption keys** | Legacy mask and VideoAES (AES-128-CTR); every key is checked against the first packet before use |
 | **Two languages** | Thai / English |
@@ -54,11 +55,20 @@ The app finds the games itself under HoYoPlay and Program Files on every drive.
 | Honkai: Star Rail | 1,236 (v4.7) | H.264 · HCA/ADX in 4 languages · legacy mask / VideoAES |
 | Honkai: Nexus Anima | 51 (v0.75) | VP9 · 4 ADX tracks · not encrypted |
 
+## Music in cutscenes
+
+The games have no table saying which cutscene uses which track, so the app works it out: it listens to every cutscene and compares it with every music track using audio fingerprints (the idea behind Shazam). This runs in the background after a scan, and later patches only analyse the files that changed.
+
+- Star Rail: 1,201 tracks (32 hours) from `Music*.pck`; the first run takes about 10 minutes
+- Nexus Anima: 195 tracks from `*Stream*.pck`
+- Cutscenes whose score is mixed straight into the video (not taken from the music packages) show no tracks
+
 ## Limitations
 
 - **VideoAES keys for new Star Rail patches** are sent by the game server at login and are not in the game files. For now the app uses keys it already has, with hoyo-files as the fallback.
 - **Nexus Anima cutscene names**: the data that holds them (all 430 asset bundles and the metadata) is encrypted, so files show as hashes.
 - The language of each Nexus Anima audio track is unknown; you can name them in Settings.
+- **Track names**: the game files store music by numeric ID only, so tracks show as `BGM <id>` until you name them.
 
 <details>
 <summary><b>For developers</b></summary>

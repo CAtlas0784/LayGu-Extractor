@@ -32,6 +32,10 @@ pub struct Settings {
     pub export_format: String,
     /// Leave files that already exist in the export folder untouched.
     pub export_skip_existing: bool,
+    /// Analyse music <-> cutscene links in the background after each scan.
+    pub auto_music: bool,
+    /// "<game>:<track key>" -> name given by the user
+    pub music_labels: HashMap<String, String>,
     pub auto_watch: bool,
     pub prefetch_thumbs: bool,
     pub cache_limit_gb: f64,
@@ -50,6 +54,8 @@ impl Default for Settings {
             export_dir: None,
             export_format: "mp4".into(),
             export_skip_existing: true,
+            auto_music: true,
+            music_labels: HashMap::new(),
             auto_watch: true,
             prefetch_thumbs: true,
             cache_limit_gb: 6.0,
@@ -89,6 +95,7 @@ pub struct AppState {
     pub play_cancel: Mutex<Arc<AtomicBool>>,
     pub video_config: RwLock<HashMap<String, (i64, String)>>,
     pub scan_lock: Mutex<()>,
+    pub music_busy: crate::music::Busy,
 }
 
 pub fn parse_game(s: &str) -> Result<GameId, String> {
@@ -136,6 +143,7 @@ impl AppState {
             play_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             video_config: RwLock::new(HashMap::new()),
             scan_lock: Mutex::new(()),
+            music_busy: Default::default(),
         });
         st.reload_keys();
         st.pin_tools();
@@ -323,6 +331,7 @@ impl AppState {
         let keys = self.keys.read();
         let vc = self.video_config.read();
         let labels = self.audio_labels(id);
+        let music = crate::music::load_links(self, id);
         g.files
             .iter()
             .map(|f| {
@@ -359,6 +368,8 @@ impl AppState {
                     caption: vc.get(&f.stem.to_lowercase()).map(|v| v.1.clone()).filter(|c| !c.is_empty()),
                     thumb: thumb.is_file().then(|| thumb.to_string_lossy().into_owned()),
                     thumb_failed: self.thumbs.failed.lock().contains(&(id, f.rel.clone())),
+                    music: crate::music::for_cutscene(&music, &f.rel),
+                    music_analyzed: music.cutscenes.get(&f.rel).is_some_and(|a| a.size == f.size && a.mtime == f.mtime),
                 }
             })
             .collect()
@@ -466,4 +477,7 @@ pub struct Item {
     pub caption: Option<String>,
     pub thumb: Option<String>,
     pub thumb_failed: bool,
+    /// Music tracks heard in this cutscene (from the music analysis).
+    pub music: Vec<usm_core::fingerprint::Match>,
+    pub music_analyzed: bool,
 }
