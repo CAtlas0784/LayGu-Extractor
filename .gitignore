@@ -26,3 +26,13 @@ output/models_and_textures/*
 *.log
 Thumbs.db
 .DS_Store
+
+# Local research material (captures, dumps, notes) - never committed
+research/
+
+# Key tables and game dumps read by the app locally - not redistributed
+assets/keys_latest.json
+assets/VideoConfig.json
+assets/usm_aes_catalog.json
+legacy/tools/
+legacy/fast_core.pyx

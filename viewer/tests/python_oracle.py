@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "legacy"))
 
 from core.usm_converter import (  # noqa: E402
     UsmConverter, generate_keys, decrypt_video_packet, decrypt_video_packet_aes,

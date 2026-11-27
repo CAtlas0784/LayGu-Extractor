@@ -112,6 +112,11 @@ fn first_file(cands: &[PathBuf]) -> Option<PathBuf> {
     cands.iter().find(|p| p.is_file()).cloned()
 }
 
+/// `name` in any directory on PATH.
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|v| std::env::split_paths(&v).map(|d| d.join(name)).find(|p| p.is_file()))
+}
+
 impl AppState {
     pub fn new(data_dir: PathBuf) -> Arc<Self> {
         std::fs::create_dir_all(data_dir.join("keys")).ok();
@@ -133,6 +138,7 @@ impl AppState {
             scan_lock: Mutex::new(()),
         });
         st.reload_keys();
+        st.pin_tools();
         let vc_paths: Vec<PathBuf> = [Some(st.data_dir.clone()), st.repo_root.clone()]
             .into_iter()
             .flatten()
@@ -167,13 +173,41 @@ impl AppState {
         self.data_dir.join("keys").join("hsr-user-keys.json")
     }
 
+    /// Remember the ffmpeg/vgmstream that were found in settings.json, so the
+    /// app keeps working even if the place it found them later moves (e.g. the
+    /// repository's config.json). A saved path that no longer exists is dropped.
+    fn pin_tools(&self) {
+        let t = self.tools();
+        let pin = |slot: &mut Option<String>, found: &Path| -> bool {
+            let saved_ok = slot.as_deref().map(|p| Path::new(p).is_file()).unwrap_or(false);
+            if !saved_ok && found.is_file() {
+                *slot = Some(found.to_string_lossy().into_owned());
+                return true;
+            }
+            false
+        };
+        let changed = {
+            let mut s = self.settings.write();
+            let a = pin(&mut s.ffmpeg, &t.ffmpeg);
+            let b = pin(&mut s.vgmstream, &t.vgmstream);
+            a || b
+        };
+        if changed {
+            let _ = self.save_settings();
+        }
+    }
+
     pub fn tools(&self) -> Tools {
         let s = self.settings.read();
         let local = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
         let repo_cfg: Option<serde_json::Value> = self
             .repo_root
             .as_ref()
-            .and_then(|r| std::fs::read_to_string(r.join("config.json")).ok())
+            .and_then(|r| {
+                std::fs::read_to_string(r.join("legacy").join("config.json"))
+                    .or_else(|_| std::fs::read_to_string(r.join("config.json")))
+                    .ok()
+            })
             .and_then(|t| serde_json::from_str(&t).ok());
         let cfg = |k: &str| repo_cfg.as_ref().and_then(|v| v.get(k)).and_then(|v| v.as_str()).map(PathBuf::from);
         let bundled = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("tools")));
@@ -200,6 +234,8 @@ impl AppState {
             vg.push(p);
         }
         vg.push(local.join("PreloadPeeking").join("tools").join("vgmstream-r2168").join("vgmstream-cli.exe"));
+        ff.extend(on_path("ffmpeg.exe"));
+        vg.extend(on_path("vgmstream-cli.exe"));
         Tools {
             ffmpeg: first_file(&ff).unwrap_or_else(|| PathBuf::from("ffmpeg.exe")),
             vgmstream: first_file(&vg).unwrap_or_else(|| PathBuf::from("vgmstream-cli.exe")),
