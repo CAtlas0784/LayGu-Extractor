@@ -312,6 +312,50 @@ fn main() -> Result<()> {
                 println!("   {:<40} score {:>5}  query {:>6.1}-{:>6.1}s  track @ {:>6.1}s", m.track, m.score, m.at, m.until, m.track_at);
             }
         }
+        Some("corr") => {
+            // usm corr <file.usm> <track.wem> [offset_s] --keys DIR
+            // Is this track mixed into the cutscene audio? Per 5 s window, the lag
+            // (around the given offset) where the waveforms correlate best, and
+            // how far that peak stands out (z). A real copy gives one steady lag.
+            use usm_core::fingerprint;
+            let p = PathBuf::from(pos.get(1).context("usm")?);
+            let wem = PathBuf::from(pos.get(2).context("wem")?);
+            let offset: f64 = pos.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let stem = usm_core::keys::stem_of(&p.to_string_lossy()).to_string();
+            let ks = KeyStore::load(key_dirs);
+            let t = tools();
+            let work = std::env::temp_dir().join("laygu-corr");
+            let plan = media::plan(&p, &stem, &ks, &t)?;
+            let dem = usm::demux_to_dir(&p, &work, &stem, &plan.dec, usm::DemuxOptions { max_video_packets: Some(0), skip_audio: false }, &|| false)?;
+            let wav = media::decode_audio(dem.audio.first().context("no audio")?, plan.hca_key, &t, &|| false)?;
+            // 8 kHz -> 2 kHz is plenty for "same recording or not"
+            let down = |x: Vec<i16>| -> Vec<f32> { x.chunks(4).map(|c| c.iter().map(|&s| s as f32).sum::<f32>() / 4.0).collect() };
+            let a = down(fingerprint::pcm(&wav, &t, &work, &|| false)?);
+            let b = down(fingerprint::pcm(&wem, &t, &work, &|| false)?);
+            let r = 2000usize;
+            let (win, search) = (5 * r, r as i64);
+            let mut at = 0usize;
+            while at + win <= a.len() {
+                let x = &a[at..at + win];
+                let xn = x.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+                let mut cs = Vec::new();
+                for lag in -search..=search {
+                    let s = at as i64 + (offset * r as f64) as i64 + lag;
+                    if s < 0 || s as usize + win > b.len() {
+                        cs.push(0.0);
+                        continue;
+                    }
+                    let y = &b[s as usize..s as usize + win];
+                    let yn = y.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+                    cs.push(x.iter().zip(y).map(|(p, q)| p * q).sum::<f32>() / (xn * yn));
+                }
+                let (bi, best) = cs.iter().enumerate().fold((0, 0.0f32), |m, (i, &c)| if c.abs() > m.1.abs() { (i, c) } else { m });
+                let mean = cs.iter().sum::<f32>() / cs.len() as f32;
+                let sd = (cs.iter().map(|c| (c - mean).powi(2)).sum::<f32>() / cs.len() as f32).sqrt().max(1e-9);
+                println!("{:>6.1}s  lag {:+.3}s  corr {:+.3}  z {:>5.1}", at as f64 / r as f64, (bi as i64 - search) as f64 / r as f64, best, (best - mean).abs() / sd);
+                at += win;
+            }
+        }
         Some("timing") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             println!("{:?}", usm::video_timing(&p));
