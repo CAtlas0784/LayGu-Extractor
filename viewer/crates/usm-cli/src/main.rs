@@ -369,6 +369,31 @@ fn main() -> Result<()> {
                 println!("{k}: {:?}", names.get(&k));
             }
         }
+        Some("captions") => {
+            // usm captions <stem|--all> [lang] : subtitles read from the HSR install
+            use usm_core::captions;
+            let stem = pos.get(1).context("stem or all")?;
+            let inst = games::detect(games::GameId::Hsr, None).context("game not found")?;
+            let table = captions::video_table(&inst.data_dir);
+            let langs = captions::languages(&inst.data_dir);
+            let (lang, path) = match pos.get(2) {
+                Some(l) => langs.iter().find(|(x, _)| x == l).context("language not installed")?.clone(),
+                None => langs.first().context("no TextMap installed")?.clone(),
+            };
+            let textmap = std::fs::read(path)?;
+            println!("{} videos have captions; languages {:?}; using {lang}", table.len(), langs.iter().map(|l| &l.0).collect::<Vec<_>>());
+            if stem == "all" {
+                let paths: Vec<&str> = table.values().map(|p| p.as_str()).collect();
+                let lines = captions::lines(&inst.data_dir, &paths);
+                let mut missing: Vec<&&str> = paths.iter().filter(|p| !lines.contains_key(**p)).collect();
+                missing.sort();
+                println!("{} of {} caption paths decoded; not decoded: {:?}", paths.len() - missing.len(), paths.len(), &missing[..missing.len().min(8)]);
+            } else {
+                for c in captions::cues(&inst.data_dir, &table, &textmap, stem) {
+                    println!("{:7.2}-{:7.2}  {}", c.start, c.end, c.text.lines().collect::<Vec<_>>().join(" / "));
+                }
+            }
+        }
         Some("timing") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             println!("{:?}", usm::video_timing(&p));
