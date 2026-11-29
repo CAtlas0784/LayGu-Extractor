@@ -79,6 +79,10 @@ export interface MusicItem {
   seconds: number;
   channels: number;
   label: string | null;
+  /** Most specific Wwise state name the game uses for it (recovered from game data). */
+  name: string | null;
+  states: string[];
+  events: string[];
   used_in: UsedIn[];
 }
 
@@ -240,4 +244,8 @@ export function formatTime(sec: number): string {
 }
 
 /** Display name of a music track: the user's label, else "BGM <id>". */
-export const trackTitle = (t: { label: string | null; id: number }) => t.label ?? `BGM ${t.id}`;
+/** "State_Planarcadia_Combat_Gluttony_QTE_Intro" -> "Planarcadia Combat Gluttony QTE Intro" */
+export const prettyWwise = (s: string) => s.replace(/^(State|Ev|EV|Play)_/, '').replace(/_/g, ' ');
+
+export const trackTitle = (t: { label: string | null; name?: string | null; id: number }) =>
+  t.label ?? (t.name ? prettyWwise(t.name) : `BGM ${t.id}`);
