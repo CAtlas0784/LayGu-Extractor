@@ -269,13 +269,24 @@ pub fn output_ext(codec: VideoCodec, c: Container) -> &'static str {
     }
 }
 
+/// Subtitle streams to put into an export.
+#[derive(Debug, Clone, Default)]
+pub struct Subs {
+    /// (ASS or SRT file, ISO 639-2 language, title); the first is the default.
+    pub tracks: Vec<(PathBuf, String, String)>,
+    /// Font attached to MKV files so players render the ASS in it.
+    pub font: Option<PathBuf>,
+}
+
 /// Mux demuxed video + decoded WAVs into `out` (written atomically via `.part`).
+#[allow(clippy::too_many_arguments)]
 pub fn mux(
     video: &Path,
     codec: VideoCodec,
     audio: &[(PathBuf, AudioOut)],
     out: &Path,
     container: Container,
+    subs: &Subs,
     tools: &Tools,
     cancel: &dyn Fn() -> bool,
 ) -> Result<()> {
@@ -290,11 +301,30 @@ pub fn mux(
     for (wav, _) in audio {
         cmd.arg("-i").arg(wav);
     }
+    for (path, _, _) in &subs.tracks {
+        cmd.arg("-i").arg(path);
+    }
     cmd.args(["-map", "0:v:0"]);
     for (i, (_, meta)) in audio.iter().enumerate() {
         cmd.args(["-map", &format!("{}:a:0", i + 1)]);
         cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("language={}", meta.lang));
         cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("title={}", meta.title));
+    }
+    for (i, (_, lang, title)) in subs.tracks.iter().enumerate() {
+        cmd.args(["-map", &format!("{}:s:0", 1 + audio.len() + i)]);
+        cmd.arg(format!("-metadata:s:s:{i}")).arg(format!("language={lang}"));
+        cmd.arg(format!("-metadata:s:s:{i}")).arg(format!("title={title}"));
+    }
+    if !subs.tracks.is_empty() {
+        cmd.args(["-disposition:s:0", "default"]);
+        if container == Container::ExportMkv {
+            cmd.args(["-c:s", "ass"]);
+            if let Some(font) = &subs.font {
+                cmd.arg("-attach").arg(font).args(["-metadata:s:t", "mimetype=application/x-truetype-font"]);
+            }
+        } else {
+            cmd.args(["-c:s", "mov_text"]);
+        }
     }
     cmd.args(["-c:v", "copy"]);
     if !audio.is_empty() {
@@ -369,7 +399,7 @@ pub fn render(
     labels: &dyn Fn(u8) -> (String, String),
     cancel: &dyn Fn() -> bool,
 ) -> Result<DemuxResult> {
-    render_with(path, stem, plan, tools, out, container, channels, labels, &[], cancel)
+    render_with(path, stem, plan, tools, out, container, channels, labels, &[], &Subs::default(), cancel)
 }
 
 /// `render` plus extra ready-made audio tracks appended after the game's own
@@ -385,6 +415,7 @@ pub fn render_with(
     channels: Option<&[u8]>,
     labels: &dyn Fn(u8) -> (String, String),
     extra: &[(PathBuf, AudioOut)],
+    subs: &Subs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<DemuxResult> {
     let work = tempfile::Builder::new().prefix("laygu-").tempdir()?;
@@ -413,6 +444,6 @@ pub fn render_with(
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p)?;
     }
-    mux(&video, codec, &wavs, out, container, tools, cancel)?;
+    mux(&video, codec, &wavs, out, container, subs, tools, cancel)?;
     Ok(res)
 }

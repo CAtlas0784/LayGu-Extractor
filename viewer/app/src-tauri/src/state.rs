@@ -36,6 +36,10 @@ pub struct Settings {
     pub export_bgm_track: bool,
     /// Also save each cutscene's matched music as FLAC next to the video.
     pub export_music_files: bool,
+    /// Subtitle languages to put into exported videos (first = default).
+    pub export_subtitles: Vec<String>,
+    /// Also save each of those languages as an .srt file.
+    pub export_srt: bool,
     /// Analyse music <-> cutscene links in the background after each scan.
     pub auto_music: bool,
     /// "<game>:<track key>" -> name given by the user
@@ -60,6 +64,8 @@ impl Default for Settings {
             export_skip_existing: true,
             export_bgm_track: true,
             export_music_files: false,
+            export_subtitles: Vec::new(),
+            export_srt: false,
             auto_music: true,
             music_labels: HashMap::new(),
             auto_watch: true,

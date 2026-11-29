@@ -22,6 +22,8 @@ import { cn } from '@/lib/utils';
 import { Grid } from '@/components/Grid';
 import { Player } from '@/components/Player';
 import { Check, ExportDialog } from '@/components/ExportDialog';
+import { SubtitleExport } from '@/components/SubtitleExport';
+import { hasSubtitleSupport } from '@/components/Subtitles';
 import { MusicView } from '@/components/MusicView';
 import { SettingsView } from '@/components/SettingsView';
 
@@ -256,6 +258,8 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
         settings.export_skip_existing,
         settings.export_bgm_track,
         settings.export_music_files,
+        hasSubtitleSupport(game) ? settings.export_subtitles : [],
+        settings.export_srt,
       );
     } catch (e) {
       toast(String(e), 'bad');
@@ -574,22 +578,25 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
             onStart={startExport}
             onClose={() => setExportList(null)}
             extra={
-              exportList.some((i) => i.music.length > 0) && (
-                <>
-                  <Check
-                    checked={settings.export_bgm_track}
-                    onChange={(v) => updateSettings({ ...settings, export_bgm_track: v })}
-                    label={t.exportBgm}
-                    hint={`${t.exportBgmHint} (${exportList.filter((i) => i.music.length > 0).length}/${exportList.length})`}
-                  />
-                  <Check
-                    checked={settings.export_music_files}
-                    onChange={(v) => updateSettings({ ...settings, export_music_files: v })}
-                    label={t.exportMusicFiles}
-                    hint={t.exportMusicFilesHint}
-                  />
-                </>
-              )
+              <>
+                {hasSubtitleSupport(game) && <SubtitleExport game={game} settings={settings} onChange={updateSettings} />}
+                {exportList.some((i) => i.music.length > 0) && (
+                  <>
+                    <Check
+                      checked={settings.export_bgm_track}
+                      onChange={(v) => updateSettings({ ...settings, export_bgm_track: v })}
+                      label={t.exportBgm}
+                      hint={`${t.exportBgmHint} (${exportList.filter((i) => i.music.length > 0).length}/${exportList.length})`}
+                    />
+                    <Check
+                      checked={settings.export_music_files}
+                      onChange={(v) => updateSettings({ ...settings, export_music_files: v })}
+                      label={t.exportMusicFiles}
+                      hint={t.exportMusicFilesHint}
+                    />
+                  </>
+                )}
+              </>
             }
           />
         )}

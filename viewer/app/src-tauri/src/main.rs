@@ -3,6 +3,7 @@
 mod media_protocol;
 mod music;
 mod state;
+mod subtitles;
 mod workers;
 
 use std::path::{Path, PathBuf};
@@ -164,7 +165,20 @@ struct ExportProgress {
 }
 
 #[tauri::command]
-fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir: String, format: String, skip_existing: bool, include_bgm: bool, music_files: bool) -> Result<String, String> {
+#[allow(clippy::too_many_arguments)]
+fn export_items(
+    app: AppHandle,
+    st: St,
+    game: String,
+    rels: Vec<String>,
+    out_dir: String,
+    format: String,
+    skip_existing: bool,
+    include_bgm: bool,
+    music_files: bool,
+    subtitle_langs: Vec<String>,
+    subtitle_files: bool,
+) -> Result<String, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
     let (job, flag) = st.new_job();
@@ -176,6 +190,8 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
         let cancel = flag_fn(&flag);
+        let subs = (!subtitle_langs.is_empty()).then(|| subtitles::refresh(&st, id));
+        let font = subs.as_ref().and_then(|_| subtitles::font(&st, id));
         let mut p = ExportProgress { job: job.clone(), done: 0, total: rels.len(), current: String::new(), ok: 0, skipped: 0, failed: vec![], finished: false, out_dir: out_dir.clone() };
         for rel in &rels {
             if cancel() {
@@ -191,6 +207,9 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
                 if music_files {
                     music::export_cutscene_music(&st, id, rel, &f.stem, Path::new(&out_dir), skip_existing, &cancel)?;
                 }
+                if let Some(c) = subs.as_ref().filter(|_| subtitle_files) {
+                    subtitles::export_sidecars(c, &f.stem, &subtitle_langs, Path::new(&out_dir), skip_existing)?;
+                }
                 if skip_existing && out.is_file() {
                     return Ok(false);
                 }
@@ -198,7 +217,11 @@ fn export_items(app: AppHandle, st: St, game: String, rels: Vec<String>, out_dir
                 let plan = media::plan(&f.path, &f.stem, &keys, &tools)?;
                 let work = st.data_dir.join("music").join("work").join(format!("export-{}", id.slug()));
                 let extra: Vec<_> = if include_bgm { music::bgm_track(&st, id, rel, &work, &work.join("bgm.wav"), &cancel)?.into_iter().collect() } else { vec![] };
-                let r = media::render_with(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &extra, &cancel);
+                let tracks = match &subs {
+                    Some(c) => subtitles::export_tracks(c, &f.stem, &subtitle_langs, container == Container::ExportMkv, font.clone(), &work)?,
+                    None => Default::default(),
+                };
+                let r = media::render_with(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &extra, &tracks, &cancel);
                 let _ = std::fs::remove_dir_all(&work);
                 r?;
                 Ok(true)
@@ -280,6 +303,26 @@ async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, St
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+async fn get_subtitles(st: St<'_>, game: String, rel: Option<String>, lang: Option<String>) -> Result<subtitles::Subtitles, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // without a video this only lists the languages (export dialog)
+        let stem = rel.and_then(|r| st.find_file(id, &r)).map(|f| f.stem).unwrap_or_default();
+        subtitles::get(&st, id, &stem, lang.as_deref())
+    })
+    .await
+    .map_err(err)
+}
+
+#[tauri::command]
+async fn subtitle_font(st: St<'_>, game: String) -> Result<Option<String>, String> {
+    let id = parse_game(&game)?;
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || subtitles::font(&st, id).map(|p| p.to_string_lossy().into_owned())).await.map_err(err)
 }
 
 #[tauri::command]
@@ -588,6 +631,8 @@ fn main() {
             request_thumbs,
             prepare_play,
             export_items,
+            get_subtitles,
+            subtitle_font,
             cancel_job,
             get_settings,
             save_settings,

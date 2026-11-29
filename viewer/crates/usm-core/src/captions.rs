@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 const ROOTS: [&str; 2] = ["Persistent/DesignData/Windows", "StreamingAssets/DesignData/Windows"];
 
 /// One timed line before its text is looked up.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub hash: u64,
     pub start: f32,
@@ -380,11 +380,9 @@ pub fn clean(text: &str, female: bool) -> String {
     out.replace("\\n", "\n").trim().to_string()
 }
 
-/// Subtitles of one video in one language (empty if it has none).
-pub fn cues(data_dir: &Path, table: &HashMap<String, String>, textmap: &[u8], stem: &str) -> Vec<Cue> {
-    let Some(path) = caption_path(table, stem) else { return Vec::new() };
-    let Some(lines) = lines(data_dir, &[path]).remove(path) else { return Vec::new() };
-    let text = lookup_text(textmap, &lines.iter().map(|l| l.hash).collect());
+/// Join timed lines with their text. Gendered words follow the video: `_f`
+/// files are the female Trailblazer, everything else the male one.
+pub fn build_cues(lines: &[Line], text: &HashMap<u64, String>, stem: &str) -> Vec<Cue> {
     let female = stem.to_ascii_lowercase().ends_with("_f");
     let mut out: Vec<Cue> = lines
         .iter()
@@ -396,6 +394,30 @@ pub fn cues(data_dir: &Path, table: &HashMap<String, String>, textmap: &[u8], st
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
     out
 }
+
+/// Subtitles of one video in one language (empty if it has none).
+pub fn cues(data_dir: &Path, table: &HashMap<String, String>, textmap: &[u8], stem: &str) -> Vec<Cue> {
+    let Some(path) = caption_path(table, stem) else { return Vec::new() };
+    let Some(lines) = lines(data_dir, &[path]).remove(path) else { return Vec::new() };
+    let text = lookup_text(textmap, &lines.iter().map(|l| l.hash).collect());
+    build_cues(&lines, &text, stem)
+}
+
+/// Every DesignData file, for cache invalidation.
+pub fn design_files(data_dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = ROOTS.iter().flat_map(|r| std::fs::read_dir(data_dir.join(r)).into_iter().flatten().flatten()).map(|e| e.path()).filter(|p| p.is_file()).collect();
+    out.sort();
+    out
+}
+
+/// The game's own UI font (covers Latin, Thai, kana, hangul and CJK).
+pub fn game_font(data_dir: &Path) -> Option<PathBuf> {
+    let p = data_dir.join("StreamingAssets/MiHoYoSDKRes/HttpServerResources/font/zh-cn.ttf");
+    p.is_file().then_some(p)
+}
+
+/// Family name inside `game_font`, as subtitle renderers look it up.
+pub const GAME_FONT_FAMILY: &str = "SDK_SC_Web";
 
 fn timestamp(seconds: f32, sep: char, hour_width: usize, decimals: u32) -> String {
     let scale = 10u64.pow(decimals);
