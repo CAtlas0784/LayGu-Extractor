@@ -100,6 +100,12 @@ pub fn scan_and_emit(app: &AppHandle, st: &Arc<AppState>, id: GameId, reason: &s
                 };
                 st.enqueue_thumbs(id, missing, false);
             }
+            {
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    crate::subtitles::refresh(&st, id);
+                });
+            }
             if st.settings.read().auto_music {
                 let (app, st) = (app.clone(), st.clone());
                 std::thread::spawn(move || {

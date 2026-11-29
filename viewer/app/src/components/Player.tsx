@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FolderOpen, Loader2, X, AlertTriangle, ChevronLeft, ChevronRight, Music2 } from 'lucide-react';
+import { Download, FolderOpen, Loader2, X, AlertTriangle, ChevronLeft, ChevronRight, Music2, Maximize, Minimize } from 'lucide-react';
 import { api, fileUrl, formatBytes, formatTime, trackTitle, type GameSlug, type Item, type MusicItem, type PlayInfo } from '@/lib/api';
 import { useT } from '@/lib/i18n';
+import { SubtitleControls, SubtitleOverlay, useSubtitles } from '@/components/Subtitles';
 import { cn } from '@/lib/utils';
 
 interface PlayerProps {
@@ -27,6 +28,18 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
   const [busy, setBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const resumeAt = useRef(0);
+  const subs = useSubtitles(game, item.rel, videoRef, error ? undefined : play?.path);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    const onChange = () => setFull(document.fullscreenElement === stageRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+  const toggleFull = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else stageRef.current?.requestFullscreen();
+  };
 
   const channel =
     item.audio.length === 0
@@ -131,7 +144,8 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // in fullscreen, Escape only leaves fullscreen
+      if (e.key === 'Escape' && !document.fullscreenElement) onClose();
       if (e.key === 'ArrowRight' && e.altKey) onNext();
       if (e.key === 'ArrowLeft' && e.altKey) onPrev();
     };
@@ -179,17 +193,37 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
         <div className="flex min-h-0 flex-1">
           <div className="relative flex min-w-0 flex-1 items-center justify-center bg-black">
             {play && !error && (
-              <video
-                ref={videoRef}
-                key={play.path}
-                src={fileUrl(play.path)}
-                controls
-                autoPlay
-                onLoadedMetadata={(e) => {
-                  if (resumeAt.current > 0) e.currentTarget.currentTime = resumeAt.current;
-                }}
-                className="max-h-[78vh] w-full"
-              />
+              <div ref={stageRef} className={cn('group relative flex w-full items-center justify-center bg-black [container-type:inline-size]', full && 'h-full')}>
+                <video
+                  ref={videoRef}
+                  key={play.path}
+                  src={fileUrl(play.path)}
+                  controls
+                  // the native button would fullscreen the video without its subtitles
+                  controlsList={subs.supported ? 'nofullscreen' : undefined}
+                  onDoubleClick={(e) => {
+                    if (!subs.supported) return;
+                    e.preventDefault();
+                    toggleFull();
+                  }}
+                  autoPlay
+                  onLoadedMetadata={(e) => {
+                    if (resumeAt.current > 0) e.currentTarget.currentTime = resumeAt.current;
+                  }}
+                  className={cn('w-full', full ? 'max-h-full' : 'max-h-[78vh]')}
+                />
+                <SubtitleOverlay text={subs.text} />
+                {subs.supported && (
+                  <button
+                    onClick={toggleFull}
+                    aria-label={t.fullscreen}
+                    title={t.fullscreen}
+                    className="absolute right-2 top-2 rounded-lg bg-black/60 p-1.5 text-white opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+                  >
+                    {full ? <Minimize size={16} /> : <Maximize size={16} />}
+                  </button>
+                )}
+              </div>
             )}
             {busy && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-fg-2">
@@ -227,6 +261,7 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
                 </div>
               )}
             </section>
+            <SubtitleControls subs={subs} />
             {hasMusic && (
               <section className="-mt-2 flex flex-col gap-2">
                 <label className="flex cursor-pointer items-center gap-2 text-[13px]" title={t.bgmHint}>

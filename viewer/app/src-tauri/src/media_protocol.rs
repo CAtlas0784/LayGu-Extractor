@@ -16,6 +16,7 @@ fn mime(p: &Path) -> &'static str {
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
         Some("mkv") => "video/x-matroska",
+        Some("ttf") => "font/ttf",
         _ => "application/octet-stream",
     }
 }

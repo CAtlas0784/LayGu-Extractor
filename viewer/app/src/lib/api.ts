@@ -108,6 +108,12 @@ export interface PlayInfo {
   cached: boolean;
 }
 
+export interface SubtitleData {
+  languages: string[];
+  lang: string | null;
+  cues: { start: number; end: number; text: string }[];
+}
+
 export interface Settings {
   game_roots: Record<string, string>;
   ffmpeg: string | null;
@@ -121,6 +127,8 @@ export interface Settings {
   export_skip_existing: boolean;
   export_bgm_track: boolean;
   export_music_files: boolean;
+  export_subtitles: string[];
+  export_srt: boolean;
   auto_music: boolean;
   music_labels: Record<string, string>;
   auto_watch: boolean;
@@ -188,7 +196,11 @@ export const api = {
     skipExisting: boolean,
     includeBgm: boolean,
     musicFiles: boolean,
-  ) => invoke<string>('export_items', { game, rels, outDir, format, skipExisting, includeBgm, musicFiles }),
+    subtitleLangs: string[],
+    subtitleFiles: boolean,
+  ) => invoke<string>('export_items', { game, rels, outDir, format, skipExisting, includeBgm, musicFiles, subtitleLangs, subtitleFiles }),
+  getSubtitles: (game: GameSlug, rel: string | null, lang: string | null) => invoke<SubtitleData>('get_subtitles', { game, rel, lang }),
+  subtitleFont: (game: GameSlug) => invoke<string | null>('subtitle_font', { game }),
   prepareBgm: (game: GameSlug, rel: string) => invoke<string>('prepare_bgm', { game, rel }),
   cancelJob: (job: string) => invoke<void>('cancel_job', { job }),
   getSettings: () => invoke<Settings>('get_settings'),

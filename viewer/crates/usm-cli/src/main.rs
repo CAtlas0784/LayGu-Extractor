@@ -50,12 +50,17 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut key_dirs = Vec::new();
     let mut game = games::GameId::Hsr;
+    let mut subs_lang = None;
     let mut pos = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--keys" => {
                 key_dirs.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--subs" => {
+                subs_lang = Some(args.get(i + 1).context("--subs <lang>")?.clone());
                 i += 2;
             }
             "--game" => {
@@ -137,7 +142,25 @@ fn main() -> Result<()> {
             let empty = HashMap::new();
             let labels = |c: u8| game.audio_label(c, &empty);
             let t0 = std::time::Instant::now();
-            let r = media::render(&p, &stem, &plan, &t, &out, container, None, &labels, &never)?;
+            // --subs <lang>: put the HSR subtitles into the export
+            let work = std::env::temp_dir().join(format!("usm-subs-{}", std::process::id()));
+            let mut subs = media::Subs::default();
+            if let Some(lang) = &subs_lang {
+                use usm_core::captions;
+                let inst = games::detect(games::GameId::Hsr, None).context("game not found")?;
+                let (_, textmap) = captions::languages(&inst.data_dir).into_iter().find(|(l, _)| l == lang).context("language not installed")?;
+                let cues = captions::cues(&inst.data_dir, &captions::video_table(&inst.data_dir), &std::fs::read(textmap)?, &stem);
+                anyhow::ensure!(!cues.is_empty(), "no subtitles for {stem}");
+                let mkv = container == media::Container::ExportMkv;
+                std::fs::create_dir_all(&work)?;
+                let file = work.join(if mkv { "sub.ass" } else { "sub.srt" });
+                std::fs::write(&file, if mkv { captions::to_ass(&cues, captions::GAME_FONT_FAMILY, 1920, 1080) } else { captions::to_srt(&cues) })?;
+                subs.tracks.push((file, "und".into(), lang.clone()));
+                subs.font = captions::game_font(&inst.data_dir).filter(|_| mkv);
+            }
+            let r = media::render_with(&p, &stem, &plan, &t, &out, container, None, &labels, &[], &subs, &never);
+            let _ = std::fs::remove_dir_all(&work);
+            let r = r?;
             println!("ok {:?} audio={} in {:.1}s", r.video_codec, r.audio.len(), t0.elapsed().as_secs_f32());
         }
         Some("music") => {
@@ -367,6 +390,35 @@ fn main() -> Result<()> {
             for w in pos.iter().skip(2) {
                 let k: u64 = w.parse()?;
                 println!("{k}: {:?}", names.get(&k));
+            }
+        }
+        Some("captions") => {
+            // usm captions <stem|--all> [lang] : subtitles read from the HSR install
+            use usm_core::captions;
+            let stem = pos.get(1).context("stem or all")?;
+            let inst = games::detect(games::GameId::Hsr, None).context("game not found")?;
+            let table = captions::video_table(&inst.data_dir);
+            let langs = captions::languages(&inst.data_dir);
+            let (lang, path) = match pos.get(2) {
+                Some(l) => langs.iter().find(|(x, _)| x == l).context("language not installed")?.clone(),
+                None => langs.first().context("no TextMap installed")?.clone(),
+            };
+            let textmap = std::fs::read(path)?;
+            println!("{} videos have captions; languages {:?}; using {lang}", table.len(), langs.iter().map(|l| &l.0).collect::<Vec<_>>());
+            if stem == "all" {
+                let paths: Vec<&str> = table.values().map(|p| p.as_str()).collect();
+                let lines = captions::lines(&inst.data_dir, &paths);
+                let mut missing: Vec<&&str> = paths.iter().filter(|p| !lines.contains_key(**p)).collect();
+                missing.sort();
+                let all: Vec<_> = lines.values().flatten().collect();
+                let bad = all.iter().filter(|l| l.end <= l.start).count();
+                let nohash = all.iter().filter(|l| l.hash == 0).count();
+                println!("{} lines, {bad} with end <= start, {nohash} without text", all.len());
+                println!("{} of {} caption paths decoded; not decoded: {:?}", paths.len() - missing.len(), paths.len(), &missing[..missing.len().min(8)]);
+            } else {
+                for c in captions::cues(&inst.data_dir, &table, &textmap, stem) {
+                    println!("{:7.2}-{:7.2}  {}", c.start, c.end, c.text.lines().collect::<Vec<_>>().join(" / "));
+                }
             }
         }
         Some("timing") => {

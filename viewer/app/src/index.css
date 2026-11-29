@@ -85,3 +85,22 @@ textarea {
     transition: none;
   }
 }
+
+/* Cutscene subtitles in the game's font (registered by Subtitles.tsx). */
+.game-subtitle {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  bottom: 9%;
+  pointer-events: none;
+  text-align: center;
+  white-space: pre-line;
+  font-family: GameFont, 'Leelawadee UI', sans-serif;
+  font-size: 2.4cqw;
+  line-height: 1.45;
+  color: #fff;
+  text-shadow:
+    0 0 4px #000,
+    0 0 3px #000,
+    1px 1px 2px #000;
+}
