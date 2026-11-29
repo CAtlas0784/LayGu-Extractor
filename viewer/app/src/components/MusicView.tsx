@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check, Clapperboard, Download, Loader2, Music2, Pause, Pencil, Play, RefreshCw, Search, SquareCheck, X } from 'lucide-react';
-import { api, fileUrl, formatTime, trackTitle, type GameSlug, type MusicItem, type MusicList } from '@/lib/api';
+import { api, fileUrl, formatTime, prettyWwise, trackTitle, type GameSlug, type MusicItem, type MusicList } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -36,6 +36,7 @@ export function MusicView({ game, list, focusKey, onOpenCutscene, onExport, onCh
           !q ||
           trackTitle(m).toLowerCase().includes(q) ||
           String(m.id).includes(q) ||
+          m.states.some((s) => s.toLowerCase().includes(q) || prettyWwise(s).toLowerCase().includes(q)) ||
           m.used_in.some((u) => u.name.toLowerCase().includes(q) || u.rel.toLowerCase().includes(q)),
       )
       .sort((a, b) => b.used_in.length - a.used_in.length || a.pck.localeCompare(b.pck, undefined, { numeric: true }) || a.id - b.id);
@@ -254,7 +255,7 @@ const Row = memo(function Row({
         <Music2 size={16} className={cn('shrink-0', m.used_in.length ? 'text-accent' : 'text-fg-3')} />
       )}
       <span className="min-w-0 flex-1">
-        <span className={cn('block truncate text-sm', m.label ? 'text-fg' : 'text-fg-2')}>{trackTitle(m)}</span>
+        <span className={cn('block truncate text-sm', m.label || m.name ? 'text-fg' : 'text-fg-2')}>{trackTitle(m)}</span>
         <span className="block truncate font-mono text-[11px] text-fg-3">
           {m.pck.replace(/\.pck$/i, '')} · {m.id}
         </span>
@@ -332,7 +333,7 @@ function Detail({
                 setEditing(false);
               }
             }}
-            placeholder={`BGM ${m.id}`}
+            placeholder={m.name ? prettyWwise(m.name) : `BGM ${m.id}`}
             className="w-full rounded-md bg-white/5 px-2 py-1 text-base outline-none ring-1 ring-accent/60"
           />
         ) : (
@@ -348,6 +349,24 @@ function Detail({
           {formatTime(m.seconds)} · {m.channels === 1 ? 'mono' : 'stereo'}
         </div>
       </div>
+
+      {m.states.length > 0 && (
+        <section>
+          <h3 className="mb-1.5 text-xs font-medium uppercase tracking-wider text-fg-3">{t.gameNames}</h3>
+          <ul className="flex flex-col gap-0.5 font-mono text-[11px] text-fg-2">
+            {m.states.map((s) => (
+              <li key={s} className={cn('truncate', s === m.name && 'text-fg')} title={s}>
+                {s}
+              </li>
+            ))}
+            {m.events.map((s) => (
+              <li key={s} className="truncate text-fg-3" title={s}>
+                {s}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {src ? (
         <audio

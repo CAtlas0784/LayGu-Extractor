@@ -356,6 +356,19 @@ fn main() -> Result<()> {
                 at += win;
             }
         }
+        Some("wwise-names") => {
+            // usm wwise-names <game> [wem id ...] : names recovered from banks + DesignData
+            let id = parse_game(pos.get(1).context("game")?)?;
+            let inst = games::detect(id, None).context("game not found")?;
+            let t0 = std::time::Instant::now();
+            let names = usm_core::wwise_names::resolve(id, &inst.data_dir);
+            let with_state = names.values().filter(|n| !n.states.is_empty()).count();
+            println!("{} music files named ({} with a state) in {:.1}s", names.len(), with_state, t0.elapsed().as_secs_f64());
+            for w in pos.iter().skip(2) {
+                let k: u64 = w.parse()?;
+                println!("{k}: {:?}", names.get(&k));
+            }
+        }
         Some("timing") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             println!("{:?}", usm::video_timing(&p));

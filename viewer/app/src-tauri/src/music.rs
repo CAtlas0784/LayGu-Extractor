@@ -18,6 +18,7 @@ use usm_core::fingerprint::{self, Index, Match};
 use usm_core::games::{self, GameId};
 use usm_core::media;
 use usm_core::wwise::{self, MusicTrack};
+use usm_core::wwise_names::{self, TrackNames};
 
 use crate::state::AppState;
 
@@ -78,6 +79,11 @@ pub struct MusicItem {
     pub seconds: f64,
     pub channels: u16,
     pub label: Option<String>,
+    /// Most specific Wwise state name the game uses for it, if recovered.
+    pub name: Option<String>,
+    /// Every state/switch value and event name that selects or plays it.
+    pub states: Vec<String>,
+    pub events: Vec<String>,
     pub used_in: Vec<UsedIn>,
 }
 
@@ -113,6 +119,50 @@ fn save_links(st: &AppState, id: GameId, l: &Links) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_vec(l)?)?;
     std::fs::rename(tmp, p)?;
     Ok(())
+}
+
+fn names_path(st: &AppState, id: GameId) -> PathBuf {
+    st.data_dir.join("music").join(format!("names-{}.json", id.slug()))
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct NamesCache {
+    sig: String,
+    names: HashMap<u64, TrackNames>,
+}
+
+fn names_sig(id: GameId, data_dir: &Path) -> String {
+    let mut h = Sha1::new();
+    h.update(b"names-v1");
+    for p in wwise_names::inputs(id, data_dir) {
+        let m = std::fs::metadata(&p).ok();
+        let mtime = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        h.update(format!("{}|{}|{}\n", p.display(), m.map_or(0, |m| m.len()), mtime).as_bytes());
+    }
+    hex::encode(&h.finalize()[..8])
+}
+
+/// Names of a game's music files (wem id -> names), as last recovered.
+pub fn load_names(st: &AppState, id: GameId) -> HashMap<u64, TrackNames> {
+    std::fs::read_to_string(names_path(st, id)).ok().and_then(|t| serde_json::from_str::<NamesCache>(&t).ok()).map(|c| c.names).unwrap_or_default()
+}
+
+/// Recover names from the soundbanks + DesignData when either changed.
+fn refresh_names(st: &AppState, id: GameId, data_dir: &Path) -> HashMap<u64, TrackNames> {
+    let sig = names_sig(id, data_dir);
+    let p = names_path(st, id);
+    if let Some(c) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<NamesCache>(&t).ok()) {
+        if c.sig == sig {
+            return c.names;
+        }
+    }
+    let names = wwise_names::resolve(id, data_dir);
+    let c = NamesCache { sig, names };
+    if let Ok(b) = serde_json::to_vec(&c) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(&p, b);
+    }
+    c.names
 }
 
 fn data_dir(st: &AppState, id: GameId) -> Option<PathBuf> {
@@ -224,6 +274,9 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         idx
     };
 
+    // names (cheap when cached): used for titles and to vet length guesses
+    let names = refresh_names(st, id, &dir);
+
     // 2) cutscenes not analysed yet (or changed since)
     let files = st.games.read().get(&id).map(|g| g.files.clone()).unwrap_or_default();
     let todo: Vec<_> = files
@@ -233,7 +286,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         .collect();
     links.cutscenes.retain(|rel, _| files.iter().any(|f| &f.rel == rel));
     if todo.is_empty() {
-        links.possible = length_links(&links, &files, &wwise::scan_music(id, &dir));
+        links.possible = length_links(&links, &files, &wwise::scan_music(id, &dir), &names);
         save_links(st, id, &links)?;
         return Ok(());
     }
@@ -268,7 +321,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         }
     });
     let mut links = links.into_inner();
-    links.possible = length_links(&links, &files, &wwise::scan_music(id, &dir));
+    links.possible = length_links(&links, &files, &wwise::scan_music(id, &dir), &names);
     save_links(st, id, &links)?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
@@ -277,7 +330,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
 /// Cutscenes the game scores separately often get music cut to the exact
 /// video length. Equal length alone is weak evidence (round lengths like
 /// 15 s or 20 s collide), so this keeps only distinctive cases.
-fn length_links(links: &Links, files: &[games::VideoFile], tracks: &[MusicTrack]) -> BTreeMap<String, Vec<String>> {
+fn length_links(links: &Links, files: &[games::VideoFile], tracks: &[MusicTrack], names: &HashMap<u64, TrackNames>) -> BTreeMap<String, Vec<String>> {
     let mut by_len: HashMap<u64, Vec<&str>> = HashMap::new();
     for t in tracks {
         by_len.entry(t.info.samples as u64 * 1_000_000 / t.info.sample_rate.max(1) as u64).or_default().push(&t.key);
@@ -308,7 +361,41 @@ fn length_links(links: &Links, files: &[games::VideoFile], tracks: &[MusicTrack]
     // A track "matching" many unrelated scenes is a round length, not authorship;
     // a scene with many same-length tracks says nothing about which one plays.
     let shared = |k: &str| scenes_per_track.get(k).map_or(0, |s| s.len()) > MAX_SCENES_PER_TRACK;
-    cand.into_iter().filter(|(_, keys)| keys.len() <= MAX_CANDIDATES && !keys.iter().any(|k| shared(k))).collect()
+    let cand: Vec<(String, Vec<String>)> = cand.into_iter().filter(|(_, keys)| keys.len() <= MAX_CANDIDATES && !keys.iter().any(|k| shared(k))).collect();
+
+    // Vet by region: the music the fingerprint already heard in a chapter's
+    // cutscenes says where that chapter takes place (Chap05 -> Planarcadia).
+    // A same-length track named for another region is a coincidence.
+    let regions_of = |key: &str| -> std::collections::HashSet<String> {
+        tracks.iter().find(|t| t.key == key).and_then(|t| names.get(&t.entry.id)).map(|n| n.regions()).unwrap_or_default()
+    };
+    let mut chapter_regions: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for (rel, a) in &links.cutscenes {
+        let Some(ch) = chapter_of(rel) else { continue };
+        for m in &a.matches {
+            for r in regions_of(&m.track) {
+                *chapter_regions.entry(ch.clone()).or_default().entry(r).or_default() += 1;
+            }
+        }
+    }
+    let fits = |rel: &str, key: &str| -> bool {
+        let Some(counts) = chapter_of(rel).and_then(|c| chapter_regions.get(&c)) else { return true };
+        let top = counts.values().copied().max().unwrap_or(0);
+        let home: Vec<&String> = counts.iter().filter(|(_, &n)| n * 3 >= top).map(|(r, _)| r).collect();
+        regions_of(key).iter().any(|r| home.contains(&r))
+    };
+    cand.into_iter()
+        .filter_map(|(rel, keys)| {
+            let keep: Vec<String> = keys.into_iter().filter(|k| fits(&rel, k)).collect();
+            (!keep.is_empty()).then_some((rel, keep))
+        })
+        .collect()
+}
+
+/// "StreamingAssets/Video/Windows/CS_Chap05_Act640_m.usm" -> "chap05".
+fn chapter_of(rel: &str) -> Option<String> {
+    let stem = rel.rsplit('/').next()?;
+    stem.split('_').find(|p| p.len() > 4 && p[..4].eq_ignore_ascii_case("chap")).map(|p| p.to_ascii_lowercase())
 }
 
 const MAX_SCENES_PER_TRACK: usize = 2;
@@ -358,10 +445,14 @@ pub fn list(st: &AppState, id: GameId) -> MusicList {
         }
     }
     let labels = st.settings.read().music_labels.clone();
+    let wnames = load_names(st, id);
     let tracks = tracks(st, id)
         .into_iter()
         .map(|t| MusicItem {
             label: labels.get(&label_key(id, &t.key)).cloned().filter(|l| !l.trim().is_empty()),
+            name: wnames.get(&t.entry.id).and_then(|n| n.best()).map(String::from),
+            states: wnames.get(&t.entry.id).map(|n| n.states.clone()).unwrap_or_default(),
+            events: wnames.get(&t.entry.id).map(|n| n.events.clone()).unwrap_or_default(),
             used_in: used.remove(t.key.as_str()).unwrap_or_default(),
             pck: t.pck_name(),
             id: t.entry.id,
@@ -433,6 +524,7 @@ pub fn prepare(st: &AppState, id: GameId, key: &str) -> Result<PathBuf> {
 pub fn export(st: &AppState, id: GameId, key: &str, out_dir: &Path, format: &str, skip_existing: bool, cancel: &dyn Fn() -> bool) -> Result<Option<PathBuf>> {
     let t = find(st, id, key)?;
     let label = st.settings.read().music_labels.get(&label_key(id, key)).cloned().filter(|l| !l.trim().is_empty());
+    let label = label.or_else(|| load_names(st, id).get(&t.entry.id).and_then(|n| n.best()).map(String::from));
     let base = match label {
         Some(l) => format!("{} [{}]", safe(&l), t.entry.id),
         None => format!("{}_{}", t.pck.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), t.entry.id),
@@ -481,11 +573,16 @@ pub fn export_cutscene_music(st: &AppState, id: GameId, rel: &str, stem: &str, o
     let matches = fingerprint::distinct_segments(&for_cutscene(&load_links(st, id), rel));
     let tracks = tracks(st, id);
     let labels = st.settings.read().music_labels.clone();
+    let wnames = load_names(st, id);
     let tools = st.tools();
     let mut n = 0;
     for m in matches {
         let Some(t) = tracks.iter().find(|t| t.key == m.track) else { continue };
-        let name = labels.get(&label_key(id, &t.key)).map(|l| safe(l)).unwrap_or_else(|| format!("BGM {}", t.entry.id));
+        let name = labels
+            .get(&label_key(id, &t.key))
+            .map(|l| safe(l))
+            .or_else(|| wnames.get(&t.entry.id).and_then(|n| n.best()).map(safe))
+            .unwrap_or_else(|| format!("BGM {}", t.entry.id));
         let out = out_dir.join(format!("{stem} - {name}.flac"));
         if skip_existing && out.is_file() {
             continue;

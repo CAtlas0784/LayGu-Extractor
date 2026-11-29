@@ -11,3 +11,4 @@ pub mod media;
 pub mod separate;
 pub mod usm;
 pub mod wwise;
+pub mod wwise_names;
