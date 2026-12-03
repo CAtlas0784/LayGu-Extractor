@@ -48,16 +48,21 @@ The app finds the games itself under HoYoPlay and Program Files on every drive.
 | **Music page** | Every track from the game's Wwise packages: play it in the app, name it, export FLAC / WAV, and see which cutscenes use it and when |
 | **Batch export** | Select mode with select all / select new, MP4 or MKV with every audio language, skips files already exported |
 | **Decryption keys** | Legacy mask and VideoAES (AES-128-CTR); every key is checked against the first packet before use |
+| **Subtitles** | Read from the installed game, shown in the game's own font, any installed language; embed in MKV / MP4 or save as .srt |
 | **Two languages** | Thai / English |
 
 | Game | Files | Format |
 |---|---|---|
 | Honkai: Star Rail | 1,236 (v4.7) | H.264 · HCA/ADX in 4 languages · legacy mask / VideoAES |
+| Genshin Impact | 279 (v7.2) | VP9 · 4 languages · subtitles for 261 cutscenes in 15 languages |
+| Zenless Zone Zero | 1,506 (v3.4) | Silent files; the app assembles the sound from the game's packages · subtitles for 169 cutscenes in 13 languages |
 | Honkai: Nexus Anima | 51 (v0.75) | VP9 · 4 ADX tracks · not encrypted |
 
 ## Music in cutscenes
 
-The games have no table saying which cutscene uses which track, so the app works it out: it listens to every cutscene and compares it with every music track using audio fingerprints (the idea behind Shazam). This runs in the background after a scan, and later patches only analyse the files that changed.
+**Zenless Zone Zero**: the game data says which sounds each cutscene plays, so nothing has to be analysed.
+
+The other games mix their music into the video and have no table saying which cutscene uses which track, so the app works it out: it listens to every cutscene and compares it with every music track using audio fingerprints (the idea behind Shazam). This runs in the background after a scan, and later patches only analyse the files that changed.
 
 - Star Rail: 1,201 tracks (32 hours) from `Music*.pck`; the first run takes about 10 minutes
 - Nexus Anima: 195 tracks from `*Stream*.pck`

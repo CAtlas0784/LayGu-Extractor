@@ -54,7 +54,7 @@ pub fn spawn_thumb_workers(app: AppHandle, st: Arc<AppState>, n: usize) {
                 } else {
                     let tools = st.tools();
                     let plan = {
-                        let keys = st.keys.read().clone();
+                        let keys = st.keys_of(job.game);
                         media::plan(&f.path, &f.stem, &keys, &tools)
                     };
                     let r = plan.and_then(|p| media::thumbnail(&f.path, &p, &tools, &out, 480));
@@ -100,10 +100,37 @@ pub fn scan_and_emit(app: &AppHandle, st: &Arc<AppState>, id: GameId, reason: &s
                 };
                 st.enqueue_thumbs(id, missing, false);
             }
+            if reason != "catalog" && st.games.read().get(&id).is_some_and(|g| g.install.is_some()) {
+                // new videos need new keys right away; otherwise once a day is enough
+                let hours = if s.new.is_empty() && s.changed.is_empty() { 24 } else { 1 };
+                let (app, st) = (app.clone(), st.clone());
+                std::thread::spawn(move || match crate::catalog::sync(&st, id, Duration::from_secs(hours * 3600)) {
+                    Ok(true) => {
+                        st.thumbs.failed.lock().retain(|(g, _)| *g != id);
+                        scan_and_emit(&app, &st, id, "catalog");
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        let _ = app.emit("log", format!("key update {} failed: {e}", id.slug()));
+                    }
+                });
+            }
             {
-                let st = st.clone();
+                let (app, st) = (app.clone(), st.clone());
                 std::thread::spawn(move || {
                     crate::subtitles::refresh(&st, id);
+                    let _ = app.emit("subtitles-updated", id.slug());
+                });
+            }
+            if id == GameId::Zzz {
+                let (app, st) = (app.clone(), st.clone());
+                std::thread::spawn(move || {
+                    let reload = || {
+                        let _ = app.emit("music-updated", id.slug());
+                    };
+                    if crate::cue_audio::refresh(&st, id, reload) {
+                        let _ = app.emit("music-updated", id.slug()); // reloads the list
+                    }
                 });
             }
             if st.settings.read().auto_music {

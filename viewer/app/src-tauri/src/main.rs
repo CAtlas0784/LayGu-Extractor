@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod catalog;
+mod cue_audio;
 mod media_protocol;
 mod music;
 mod state;
@@ -10,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use usm_core::games::GameId;
@@ -105,6 +108,11 @@ struct PlayInfo {
     cached: bool,
 }
 
+/// One preview (or BGM) at a time: a cancelled one must finish cleaning up before
+/// the next starts, since they share a work folder and partial output.
+static PREPARING: Mutex<()> = Mutex::new(());
+static PREPARING_BGM: Mutex<()> = Mutex::new(());
+
 #[tauri::command]
 async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>) -> Result<PlayInfo, String> {
     let id = parse_game(&game)?;
@@ -121,12 +129,15 @@ async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>
         let info = st.games.read().get(&id).and_then(|g| g.library.entries.get(&rel).and_then(|e| e.info.clone())).unwrap_or_default();
         let codec = info.video_codec.unwrap_or(usm_core::usm::VideoCodec::H264);
         let ext = media::output_ext(codec, Container::Preview);
-        let ch = if info.audio_channels.is_empty() {
-            None
-        } else {
-            Some(channel.filter(|c| info.audio_channels.contains(c)).unwrap_or(info.audio_channels[0]))
-        };
+        // silent files (ZZZ) get their sound from the game's sound packages
+        let outside = if info.audio_channels.is_empty() { cue_audio::channels(id, &f.stem) } else { vec![] };
+        let available = if outside.is_empty() { &info.audio_channels } else { &outside };
+        let ch = channel.filter(|c| available.contains(c) || cue_audio::playable(id, &f.stem, *c)).or(available.first().copied());
         let out = st.cache_path(id, &f, ch, ext);
+        let _one = (!out.is_file()).then(|| PREPARING.lock());
+        if flag.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
         if out.is_file() {
             // touch for LRU
             let _ = std::fs::File::options().append(true).open(&out).and_then(|fh| fh.set_modified(std::time::SystemTime::now()));
@@ -136,13 +147,21 @@ async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>
         if !tools.ok() {
             return Err(format!("ffmpeg / vgmstream not found (ffmpeg: {}, vgmstream: {}) — set them in Settings", tools.ffmpeg.display(), tools.vgmstream.display()));
         }
-        let keys = st.keys.read().clone();
+        let keys = st.keys_of(id);
         let plan = media::plan(&f.path, &f.stem, &keys, &tools).map_err(err)?;
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
         let cancel = flag_fn(&flag);
         let chans: Vec<u8> = ch.into_iter().collect();
-        media::render(&f.path, &f.stem, &plan, &tools, &out, Container::Preview, Some(&chans), &label_fn, &cancel).map_err(err)?;
+        let work = st.data_dir.join("audio").join("work").join(format!("play-{}", AppState::file_key(&f)));
+        let r = (|| -> anyhow::Result<()> {
+            let extra = if outside.is_empty() { vec![] } else { cue_audio::tracks(id, &f.stem, ch, &tools, &work, &label_fn, &cancel)? };
+            let fit = media::Subs { fit_audio: !extra.is_empty(), ..Default::default() };
+            media::render_with(&f.path, &f.stem, &plan, &tools, &out, Container::Preview, Some(&chans), &label_fn, &extra, &fit, &cancel)?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&work);
+        r.map_err(err)?;
         st.prune_cache();
         Ok(PlayInfo { path: out.to_string_lossy().into_owned(), codec: ext.into(), plan: plan.label, channel: ch, cached: false })
     })
@@ -190,8 +209,7 @@ fn export_items(
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
         let cancel = flag_fn(&flag);
-        let subs = (!subtitle_langs.is_empty()).then(|| subtitles::refresh(&st, id));
-        let font = subs.as_ref().and_then(|_| subtitles::font(&st, id));
+        let subs = (!subtitle_langs.is_empty()).then(|| subtitles::current(&st, id));
         let mut p = ExportProgress { job: job.clone(), done: 0, total: rels.len(), current: String::new(), ok: 0, skipped: 0, failed: vec![], finished: false, out_dir: out_dir.clone() };
         for rel in &rels {
             if cancel() {
@@ -208,19 +226,24 @@ fn export_items(
                     music::export_cutscene_music(&st, id, rel, &f.stem, Path::new(&out_dir), skip_existing, &cancel)?;
                 }
                 if let Some(c) = subs.as_ref().filter(|_| subtitle_files) {
-                    subtitles::export_sidecars(c, &f.stem, &subtitle_langs, Path::new(&out_dir), skip_existing)?;
+                    subtitles::export_sidecars(c, &f.stem, subtitles::export_voice(id, &f.stem), &subtitle_langs, Path::new(&out_dir), skip_existing)?;
                 }
                 if skip_existing && out.is_file() {
                     return Ok(false);
                 }
-                let keys = st.keys.read().clone();
+                let keys = st.keys_of(id);
                 let plan = media::plan(&f.path, &f.stem, &keys, &tools)?;
                 let work = st.data_dir.join("music").join("work").join(format!("export-{}", id.slug()));
-                let extra: Vec<_> = if include_bgm { music::bgm_track(&st, id, rel, &work, &work.join("bgm.wav"), &cancel)?.into_iter().collect() } else { vec![] };
-                let tracks = match &subs {
-                    Some(c) => subtitles::export_tracks(c, &f.stem, &subtitle_langs, container == Container::ExportMkv, font.clone(), &work)?,
-                    None => Default::default(),
+                let mut extra = cue_audio::tracks(id, &f.stem, None, &tools, &work, &label_fn, &cancel)?;
+                let fit = !extra.is_empty();
+                if include_bgm {
+                    extra.extend(music::bgm_track(&st, id, rel, &work, &work.join("bgm.wav"), &cancel)?);
+                }
+                let mut tracks = match &subs {
+                    Some(c) => subtitles::export_tracks(c, &f.stem, subtitles::export_voice(id, &f.stem), &subtitle_langs, container == Container::ExportMkv, |l| subtitles::font(&st, id, l), &work)?,
+                    None => media::Subs::default(),
                 };
+                tracks.fit_audio = fit;
                 let r = media::render_with(&f.path, &f.stem, &plan, &tools, &out, container, None, &label_fn, &extra, &tracks, &cancel);
                 let _ = std::fs::remove_dir_all(&work);
                 r?;
@@ -282,6 +305,7 @@ async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, St
     tauri::async_runtime::spawn_blocking(move || {
         let f = st.find_file(id, &rel).ok_or("file not in library (rescan)")?;
         let out = st.cache_path(id, &f, Some(music::BGM_CHANNEL), "webm");
+        let _one = (!out.is_file()).then(|| PREPARING_BGM.lock());
         if out.is_file() {
             return Ok(out.to_string_lossy().into_owned());
         }
@@ -306,23 +330,23 @@ async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, St
 }
 
 #[tauri::command]
-async fn get_subtitles(st: St<'_>, game: String, rel: Option<String>, lang: Option<String>) -> Result<subtitles::Subtitles, String> {
+async fn get_subtitles(st: St<'_>, game: String, rel: Option<String>, lang: Option<String>, channel: Option<u8>) -> Result<subtitles::Subtitles, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         // without a video this only lists the languages (export dialog)
         let stem = rel.and_then(|r| st.find_file(id, &r)).map(|f| f.stem).unwrap_or_default();
-        subtitles::get(&st, id, &stem, lang.as_deref())
+        subtitles::get(&st, id, &stem, lang.as_deref(), channel)
     })
     .await
     .map_err(err)
 }
 
 #[tauri::command]
-async fn subtitle_font(st: St<'_>, game: String) -> Result<Option<String>, String> {
+async fn subtitle_font(st: St<'_>, game: String, lang: String) -> Result<Option<String>, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || subtitles::font(&st, id).map(|p| p.to_string_lossy().into_owned())).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || subtitles::font(&st, id, &lang).map(|p| p.to_string_lossy().into_owned())).await.map_err(err)
 }
 
 #[tauri::command]
@@ -436,10 +460,24 @@ struct KeyInfo {
     catalog_updated: Option<u64>,
 }
 
+/// Key counts over every game.
+fn total_counts(st: &AppState) -> usm_core::keys::KeyCounts {
+    let mut t = usm_core::keys::KeyCounts { bundled: 0, keys_latest: 0, external_aes: 0, external_legacy: 0, runtime: 0, user: 0 };
+    for c in st.keys.read().values().map(|k| k.counts()) {
+        t.bundled += c.bundled;
+        t.keys_latest += c.keys_latest;
+        t.external_aes += c.external_aes;
+        t.external_legacy += c.external_legacy;
+        t.runtime += c.runtime;
+        t.user += c.user;
+    }
+    t
+}
+
 fn key_info_of(st: &AppState) -> KeyInfo {
     let p = st.data_dir.join("keys").join("hkrpg_keys.json");
     let updated = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
-    KeyInfo { counts: st.keys.read().counts(), catalog_file: p.is_file().then(|| p.to_string_lossy().into_owned()), catalog_updated: updated }
+    KeyInfo { counts: total_counts(st), catalog_file: p.is_file().then(|| p.to_string_lossy().into_owned()), catalog_updated: updated }
 }
 
 #[tauri::command]
@@ -448,106 +486,31 @@ fn key_info(st: St) -> KeyInfo {
 }
 
 #[tauri::command]
-fn import_keys(st: St, path: String) -> Result<String, String> {
-    let store = st.user_key_file();
-    let mut ks = st.keys.write();
-    let (acc, off) = ks.import_user_keys(Path::new(&path), &store).map_err(err)?;
-    drop(ks);
+fn import_keys(st: St, game: String, path: String) -> Result<String, String> {
+    let id = parse_game(&game)?;
+    let (acc, off) = st.keys_of(id).import_user_keys(Path::new(&path), &st.user_key_file(id)).map_err(err)?;
     st.reload_keys();
     Ok(format!("{acc}/{off}"))
-}
-
-const CATALOG_URLS: &[&str] = &[
-    "https://raw.githubusercontent.com/Furina1027/hoyo-files/main/pkg_version/usm/hkrpg_keys.json",
-    "https://raw.githubusercontent.com/Furina1027/hoyo-files/master/pkg_version/usm/hkrpg_keys.json",
-];
-
-/// Download the community HSR key table. Accepted only if it parses as a
-/// `{stem: "16hex" | {aes, audio}}` object; AES entries are still verified
-/// per file by the playback oracle before use.
-pub fn refresh_catalog(st: &AppState) -> Result<usize, String> {
-    let mut last = String::new();
-    for url in CATALOG_URLS {
-        match ureq::get(url).timeout(std::time::Duration::from_secs(30)).call() {
-            Ok(resp) => {
-                let body = resp.into_string().map_err(err)?;
-                let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("catalog is not JSON: {e}"))?;
-                let obj = v.as_object().ok_or("catalog is not an object")?;
-                let valid = obj
-                    .values()
-                    .filter(|e| match e {
-                        serde_json::Value::String(s) => s.len() == 16 && u64::from_str_radix(s, 16).is_ok(),
-                        serde_json::Value::Object(o) => o.get("aes").and_then(|a| a.as_str()).map(|a| a.len() == 32).unwrap_or(false),
-                        _ => false,
-                    })
-                    .count();
-                if valid < obj.len() / 2 || valid == 0 {
-                    return Err("catalog shape not recognised; kept the old one".into());
-                }
-                let dst = st.data_dir.join("keys").join("hkrpg_keys.json");
-                let tmp = dst.with_extension("json.tmp");
-                std::fs::write(&tmp, body).map_err(err)?;
-                std::fs::rename(&tmp, &dst).map_err(err)?;
-                st.reload_keys();
-                return Ok(valid);
-            }
-            Err(e) => last = e.to_string(),
-        }
-    }
-    Err(format!("download failed: {last}"))
-}
-
-const HISTORY_URLS: &[(&str, bool)] = &[
-    ("https://raw.githubusercontent.com/Furina1027/hoyo-files/main/pkg_version/usm/hkrpg_history.json", false),
-    ("https://api.github.com/repos/Furina1027/hoyo-files/contents/pkg_version/usm/hkrpg_history.json", true),
-];
-
-/// Download the per-file release history used for version labels. Kept only
-/// if it parses and covers a real install's worth of files.
-pub fn refresh_history(st: &AppState) -> Result<usize, String> {
-    let dst = st.history_path(GameId::Hsr).ok_or("no history for this game")?;
-    let mut last = String::new();
-    for (url, api) in HISTORY_URLS {
-        let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(60)).set("User-Agent", "laygu-viewer");
-        if *api {
-            req = req.set("Accept", "application/vnd.github.raw");
-        }
-        match req.call() {
-            Ok(resp) => {
-                let body = resp.into_string().map_err(err)?;
-                let n = usm_core::history::History::parse(&body).map_or(0, |h| h.len());
-                if n < 200 {
-                    last = format!("{url}: history shape not recognised");
-                    continue;
-                }
-                std::fs::create_dir_all(dst.parent().unwrap()).map_err(err)?;
-                let tmp = dst.with_extension("json.tmp");
-                std::fs::write(&tmp, body).map_err(err)?;
-                std::fs::rename(&tmp, &dst).map_err(err)?;
-                return Ok(n);
-            }
-            Err(e) => last = e.to_string(),
-        }
-    }
-    Err(format!("download failed: {last}"))
-}
-
-/// Refresh the history when missing or a day old; true if it changed.
-fn history_stale(st: &AppState) -> bool {
-    let Some(p) = st.history_path(GameId::Hsr) else { return false };
-    let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    age.map_or(true, |a| a > std::time::Duration::from_secs(24 * 3600))
 }
 
 #[tauri::command]
 async fn refresh_keys(st: St<'_>) -> Result<KeyInfo, String> {
     let st = st.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        refresh_catalog(&st)?;
-        let _ = refresh_history(&st);
+        let installed: Vec<GameId> = st.games.read().iter().filter(|(_, g)| g.install.is_some()).map(|(id, _)| *id).collect();
+        let mut failed = Vec::new();
+        for id in installed {
+            if let Err(e) = catalog::sync(&st, id, std::time::Duration::ZERO) {
+                failed.push(format!("{}: {e}", id.title()));
+            }
+        }
         // keys changed: allow failed thumbnails to retry
         st.thumbs.failed.lock().clear();
-        Ok(key_info_of(&st))
+        if failed.is_empty() {
+            Ok(key_info_of(&st))
+        } else {
+            Err(failed.join("; "))
+        }
     })
     .await
     .map_err(err)?
@@ -616,11 +579,6 @@ fn main() {
                     scan_and_emit(&handle, &st, id, "startup");
                 }
                 hub.rearm(&st);
-                // version labels: fetch the release history in the background,
-                // then re-label without waiting for the next file change
-                if history_stale(&st) && refresh_history(&st).is_ok() {
-                    scan_and_emit(&handle, &st, GameId::Hsr, "history");
-                }
             });
             Ok(())
         })

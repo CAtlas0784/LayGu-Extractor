@@ -21,6 +21,10 @@ interface PlayerProps {
   onOpenMusic: (key: string) => void;
 }
 
+/** Channel numbers the backend uses for parts of a ZZZ mix. */
+const NO_VOICE = 9;
+const VOICE_ONLY = 64;
+
 export function Player({ game, item, preferredChannel, onPreferChannel, onClose, onExport, onPrev, onNext, startAt, tracks, onOpenMusic }: PlayerProps) {
   const t = useT();
   const [play, setPlay] = useState<PlayInfo | null>(null);
@@ -28,7 +32,6 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
   const [busy, setBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const resumeAt = useRef(0);
-  const subs = useSubtitles(game, item.rel, videoRef, error ? undefined : play?.path);
   const stageRef = useRef<HTMLDivElement>(null);
   const [full, setFull] = useState(false);
   useEffect(() => {
@@ -47,20 +50,26 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
       : item.audio.some((a) => a.channel === preferredChannel)
         ? preferredChannel
         : item.audio[0].channel;
+  // ZZZ keeps voice apart from music and effects, so each can be turned off
+  const split = game === 'zzz' && channel !== null && channel !== NO_VOICE;
+  const [voiceOn, setVoiceOn] = useState(true);
+  const [musicOn, setMusicOn] = useState(true);
+  const playChannel = !split || (voiceOn && musicOn) ? channel : voiceOn ? channel | VOICE_ONLY : NO_VOICE;
+  const subs = useSubtitles(game, item.rel, channel, videoRef, error ? undefined : play?.path);
 
   useEffect(() => {
     let alive = true;
     setError(null);
     setBusy(true);
     api
-      .preparePlay(game, item.rel, channel)
+      .preparePlay(game, item.rel, playChannel)
       .then((p) => alive && setPlay(p))
       .catch((e) => alive && setError(String(e)))
       .finally(() => alive && setBusy(false));
     return () => {
       alive = false;
     };
-  }, [game, item.rel, channel]);
+  }, [game, item.rel, playChannel]);
 
   // new item resets the resume point; a language switch keeps it
   useEffect(() => {
@@ -74,7 +83,7 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
   const [bgmBusy, setBgmBusy] = useState(false);
   const [bgmErr, setBgmErr] = useState<string | null>(null);
   const bgmRef = useRef<HTMLAudioElement>(null);
-  const hasMusic = item.music.length > 0;
+  const hasMusic = item.music.length > 0 && game !== 'zzz';
 
   useEffect(() => {
     localStorage.setItem('laygu.bgmOnly', bgmOn ? '1' : '0');
@@ -212,7 +221,7 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
                   }}
                   className={cn('w-full', full ? 'max-h-full' : 'max-h-[78vh]')}
                 />
-                <SubtitleOverlay text={subs.text} />
+                <SubtitleOverlay text={subs.text} font={subs.font} />
                 {subs.supported && (
                   <button
                     onClick={toggleFull}
@@ -257,6 +266,30 @@ export function Player({ game, item, preferredChannel, onPreferChannel, onClose,
                     >
                       {a.title}
                     </button>
+                  ))}
+                </div>
+              )}
+              {split && (
+                <div className="mt-3 flex gap-4">
+                  {(
+                    [
+                      [t.voicePart, voiceOn, setVoiceOn, musicOn],
+                      [t.musicPart, musicOn, setMusicOn, voiceOn],
+                    ] as const
+                  ).map(([label, on, set, other]) => (
+                    <label key={label} className="flex cursor-pointer items-center gap-2 text-[13px]">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        disabled={on && !other}
+                        onChange={(e) => {
+                          resumeAt.current = videoRef.current?.currentTime ?? 0;
+                          set(e.target.checked);
+                        }}
+                        className="accent-[var(--color-accent)]"
+                      />
+                      {label}
+                    </label>
                   ))}
                 </div>
               )}

@@ -1,18 +1,20 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { CheckCircle2, CloudDownload, FileJson, FolderOpen, Loader2, XCircle } from 'lucide-react';
-import { api, type GameInfo, type KeyInfo, type Settings, type ToolsInfo } from '@/lib/api';
+import { api, type GameInfo, type GameSlug, type KeyInfo, type Settings, type ToolsInfo } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
 interface Props {
+  /** Game being viewed; imported key files belong to it. */
+  game: GameSlug;
   games: GameInfo[];
   settings: Settings;
   onSaved: (s: Settings) => void;
   toast: (msg: string, kind?: 'ok' | 'bad') => void;
 }
 
-export function SettingsView({ games, settings, onSaved, toast }: Props) {
+export function SettingsView({ game, games, settings, onSaved, toast }: Props) {
   const t = useT();
   const [s, setS] = useState<Settings>(settings);
   const [tools, setTools] = useState<ToolsInfo | null>(null);
@@ -48,7 +50,7 @@ export function SettingsView({ games, settings, onSaved, toast }: Props) {
         <input
           className="h-8 flex-1 rounded-lg bg-white/5 px-2 text-sm text-fg outline-none focus:ring-1 focus:ring-accent/60"
           value={s.audio_labels[g]?.[String(c)] ?? ''}
-          placeholder={g === 'hsr' ? ['Chinese', 'English', 'Japanese', 'Korean'][c] ?? `Track ${c}` : `Track ${c}`}
+          placeholder={g === 'hsr' || g === 'genshin' || g === 'zzz' ? ['Chinese', 'English', 'Japanese', 'Korean'][c] ?? `Track ${c}` : `Track ${c}`}
           onChange={(e) =>
             setS({ ...s, audio_labels: { ...s.audio_labels, [g]: { ...(s.audio_labels[g] ?? {}), [String(c)]: e.target.value } } })
           }
@@ -109,7 +111,7 @@ export function SettingsView({ games, settings, onSaved, toast }: Props) {
             </div>
           )}
           {keys?.catalog_updated && (
-            <div className="text-xs text-fg-3">hkrpg_keys.json · {new Date(keys.catalog_updated * 1000).toLocaleString()}</div>
+            <div className="text-xs text-fg-3">hoyo-files · {new Date(keys.catalog_updated * 1000).toLocaleString()}</div>
           )}
           <div className="flex gap-2">
             <Btn
@@ -120,7 +122,7 @@ export function SettingsView({ games, settings, onSaved, toast }: Props) {
                   const k = await api.refreshKeys();
                   setKeys(k);
                   toast(`${t.refreshKeys}: OK`);
-                  await api.scan('hsr');
+                  await api.scan();
                 } catch (e) {
                   toast(String(e), 'bad');
                 } finally {
@@ -135,7 +137,7 @@ export function SettingsView({ games, settings, onSaved, toast }: Props) {
                 const f = await pickFile(['json']);
                 if (!f) return;
                 try {
-                  const r = await api.importKeys(f);
+                  const r = await api.importKeys(game, f);
                   toast(`${t.importKeys} ${r}`);
                   setKeys(await api.keyInfo());
                 } catch (e) {
@@ -178,14 +180,14 @@ export function SettingsView({ games, settings, onSaved, toast }: Props) {
 
         <Section title={t.audioLabels}>
           <div className="grid grid-cols-2 gap-6">
-            <div className="flex flex-col gap-1.5">
-              <div className="text-xs text-fg-2">Star Rail</div>
-              {labelsFor('hsr', [0, 1, 2, 3])}
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <div className="text-xs text-fg-2">Nexus Anima</div>
-              {labelsFor('nexus_anima', [1, 2, 3, 4])}
-            </div>
+            {games
+              .filter((g) => g.installed)
+              .map((g) => (
+                <div key={g.id} className="flex flex-col gap-1.5">
+                  <div className="text-xs text-fg-2">{g.title}</div>
+                  {labelsFor(g.id, g.id === 'nexus_anima' ? [1, 2, 3, 4] : [0, 1, 2, 3])}
+                </div>
+              ))}
           </div>
         </Section>
 

@@ -1,4 +1,5 @@
 import { useEffect, useState, type RefObject } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { Captions } from 'lucide-react';
 import { api, fileUrl, type GameSlug, type SubtitleData } from '@/lib/api';
 import { useT } from '@/lib/i18n';
@@ -15,6 +16,8 @@ const LANGUAGE_NAMES: Record<string, string> = {
   es: 'Español',
   fr: 'Français',
   id: 'Bahasa Indonesia',
+  it: 'Italiano',
+  tr: 'Türkçe',
   pt: 'Português',
   ru: 'Русский',
   vi: 'Tiếng Việt',
@@ -22,55 +25,65 @@ const LANGUAGE_NAMES: Record<string, string> = {
 
 export const languageName = (code: string) => LANGUAGE_NAMES[code] ?? code.toUpperCase();
 
-/** Only HSR ships captions. */
-export const hasSubtitleSupport = (game: GameSlug) => game === 'hsr';
+const fonts = new Map<string, Promise<void>>();
 
-let fontRequest: Promise<void> | null = null;
-
-/** Register the game's own font (read from the install) as `GameFont`. */
-function loadGameFont(game: GameSlug) {
-  fontRequest ??= api
-    .subtitleFont(game)
+/** Register the game's own font for a language (read from the install). */
+function loadGameFont(family: string, game: GameSlug, lang: string) {
+  if (fonts.has(family)) return;
+  const request = api
+    .subtitleFont(game, lang)
     .then(async (path) => {
       if (!path) return;
-      const face = await new FontFace('GameFont', `url("${fileUrl(path)}")`).load();
+      const face = await new FontFace(family, `url("${fileUrl(path)}")`).load();
       document.fonts.add(face);
     })
     .catch((e) => {
-      fontRequest = null;
+      fonts.delete(family);
       console.warn('game font not loaded', e);
     });
+  fonts.set(family, request);
 }
 
 /**
  * Subtitle state of the video being watched. `videoKey` changes when the video
  * element does.
  */
-export function useSubtitles(game: GameSlug, rel: string, video: RefObject<HTMLVideoElement | null>, videoKey: string | undefined) {
-  const supported = hasSubtitleSupport(game);
+export function useSubtitles(game: GameSlug, rel: string, channel: number | null, video: RefObject<HTMLVideoElement | null>, videoKey: string | undefined) {
   const [on, setOn] = useState(() => localStorage.getItem('laygu.subs') !== '0');
   const [wanted, setWanted] = useState(() => localStorage.getItem('laygu.subLang'));
   const [data, setData] = useState<(SubtitleData & { rel: string }) | null>(null);
   const [text, setText] = useState('');
+  const [round, setRound] = useState(0);
+
+  // the first read of a game can finish while a video is open
+  useEffect(() => {
+    const off = listen<string>('subtitles-updated', (e) => e.payload === game && setRound((n) => n + 1));
+    return () => void off.then((f) => f());
+  }, [game]);
 
   useEffect(() => {
     localStorage.setItem('laygu.subs', on ? '1' : '0');
   }, [on]);
 
   useEffect(() => {
-    if (!supported) return;
-    loadGameFont(game);
     let alive = true;
     api
-      .getSubtitles(game, rel, wanted)
+      .getSubtitles(game, rel, wanted, channel)
       .then((d) => alive && setData({ ...d, rel }))
       .catch((e) => console.warn('subtitles', e));
     return () => {
       alive = false;
     };
-  }, [game, rel, wanted, supported]);
+  }, [game, rel, wanted, channel, round]);
 
   const current = data?.rel === rel ? data : null;
+  const supported = (current?.languages.length ?? 0) > 0;
+  const lang = current?.lang ?? null;
+  const font = lang ? `GameFont-${game}-${lang}` : undefined;
+
+  useEffect(() => {
+    if (font && lang) loadGameFont(font, game, lang);
+  }, [font, game, lang]);
 
   // follow the video frame by frame; React only re-renders when the line changes
   useEffect(() => {
@@ -91,16 +104,20 @@ export function useSubtitles(game: GameSlug, rel: string, video: RefObject<HTMLV
     setWanted(lang);
   };
 
-  return { supported, on, setOn, data: current, text, pick };
+  return { supported, on, setOn, data: current, text, font, pick };
 }
 
 /**
  * The line on screen, drawn over the video. Sized from the container width, so
  * the parent needs `[container-type:inline-size]`.
  */
-export function SubtitleOverlay({ text }: { text: string }) {
+export function SubtitleOverlay({ text, font }: { text: string; font?: string }) {
   if (!text) return null;
-  return <div className="game-subtitle">{text}</div>;
+  return (
+    <div className="game-subtitle" style={font ? { fontFamily: `'${font}', 'Leelawadee UI', sans-serif` } : undefined}>
+      {text}
+    </div>
+  );
 }
 
 export function SubtitleControls({ subs }: { subs: ReturnType<typeof useSubtitles> }) {

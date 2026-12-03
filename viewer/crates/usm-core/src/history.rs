@@ -81,7 +81,9 @@ impl History {
 
     /// Date a local file by its path (relative to `*_Data`) and size.
     pub fn date(&self, rel: &str, size: u64) -> Option<Dated> {
-        let revs = self.files.get(&rel.to_ascii_lowercase())?;
+        let rel = rel.to_ascii_lowercase();
+        // a patch may keep its copy in Persistent/ while the history lists StreamingAssets/
+        let revs = self.files.get(&rel).or_else(|| self.files.get(&rel.replacen("persistent/", "streamingassets/", 1)))?;
         let first = short(&revs.first()?.version);
         // the newest revision with the same size is the copy installed here
         let changed = revs

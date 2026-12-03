@@ -6,63 +6,118 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum GameId {
     Hsr,
+    Genshin,
+    Zzz,
     NexusAnima,
+    Hi3,
+    PetitPlanet,
+}
+
+/// Everything that is just data about a game.
+struct Facts {
+    slug: &'static str,
+    title: &'static str,
+    /// HoYoverse's own short code ("hkrpg"), as in the launcher's registry keys.
+    biz: &'static str,
+    /// The `*_Data` folder; Chinese builds of some games use another name.
+    data_dirs: &'static [&'static str],
+    /// Video folders relative to the `*_Data` dir (scanned recursively).
+    video_dirs: &'static [&'static str],
+    /// Install folders to try on every drive when the registry has no entry.
+    folders: &'static [&'static str],
 }
 
 impl GameId {
-    pub const ALL: [GameId; 2] = [GameId::Hsr, GameId::NexusAnima];
+    pub const ALL: [GameId; 6] = [GameId::Hsr, GameId::Genshin, GameId::Zzz, GameId::NexusAnima, GameId::Hi3, GameId::PetitPlanet];
+
+    fn facts(self) -> Facts {
+        match self {
+            GameId::Hsr => Facts {
+                slug: "hsr",
+                title: "Honkai: Star Rail",
+                biz: "hkrpg",
+                data_dirs: &["StarRail_Data"],
+                video_dirs: &["StreamingAssets/Video", "Persistent/Video"],
+                folders: &["Star Rail Games", "Star Rail\\Games"],
+            },
+            GameId::Genshin => Facts {
+                slug: "genshin",
+                title: "Genshin Impact",
+                biz: "hk4e",
+                data_dirs: &["GenshinImpact_Data", "YuanShen_Data"],
+                video_dirs: &["StreamingAssets/VideoAssets", "Persistent/VideoAssets"],
+                folders: &["Genshin Impact game", "Genshin Impact\\Genshin Impact game"],
+            },
+            GameId::Zzz => Facts {
+                slug: "zzz",
+                title: "Zenless Zone Zero",
+                biz: "nap",
+                data_dirs: &["ZenlessZoneZero_Data"],
+                video_dirs: &["StreamingAssets/Video", "Persistent/Video"],
+                folders: &["ZenlessZoneZero Game"],
+            },
+            GameId::NexusAnima => Facts {
+                slug: "nexus_anima",
+                title: "Honkai: Nexus Anima",
+                biz: "abc",
+                data_dirs: &["NexusAnima_Data"],
+                video_dirs: &["PersistentAssets/Video", "StreamingAssets/Video"],
+                folders: &["NexusAnima game", "Nexus Anima\\games\\NexusAnima game"],
+            },
+            GameId::Hi3 => Facts {
+                slug: "hi3",
+                title: "Honkai Impact 3rd",
+                biz: "bh3",
+                data_dirs: &["BH3_Data"],
+                video_dirs: &["StreamingAssets/Video", "Persistent/Video"],
+                folders: &["Honkai Impact 3rd game", "Honkai Impact 3 game", "Honkai Impact 3rd\\Games"],
+            },
+            GameId::PetitPlanet => Facts {
+                slug: "petit_planet",
+                title: "Petit Planet",
+                biz: "hyg",
+                data_dirs: &["PetitPlanet_Data"],
+                video_dirs: &["StreamingAssets/GenerateAssets/VideoAssets", "Persistent/GenerateAssets/VideoAssets", "StreamingAssets/Video"],
+                folders: &["PetitPlanet game", "Petit Planet\\games\\PetitPlanet game"],
+            },
+        }
+    }
 
     pub fn slug(self) -> &'static str {
-        match self {
-            GameId::Hsr => "hsr",
-            GameId::NexusAnima => "nexus_anima",
-        }
+        self.facts().slug
     }
     pub fn title(self) -> &'static str {
-        match self {
-            GameId::Hsr => "Honkai: Star Rail",
-            GameId::NexusAnima => "Honkai: Nexus Anima",
-        }
+        self.facts().title
     }
-    pub fn exe(self) -> &'static str {
-        match self {
-            GameId::Hsr => "StarRail.exe",
-            GameId::NexusAnima => "NexusAnima.exe",
-        }
+    pub fn biz(self) -> &'static str {
+        self.facts().biz
     }
-    pub fn data_dir_name(self) -> &'static str {
-        match self {
-            GameId::Hsr => "StarRail_Data",
-            GameId::NexusAnima => "NexusAnima_Data",
-        }
-    }
-    /// Video folders relative to the `*_Data` dir (scanned recursively).
+
+    /// Video folders relative to the `*_Data` dir.
     pub fn video_rel_dirs(self) -> &'static [&'static str] {
-        match self {
-            GameId::Hsr => &["StreamingAssets/Video", "Persistent/Video"],
-            GameId::NexusAnima => &["PersistentAssets/Video", "StreamingAssets/Video"],
-        }
+        self.facts().video_dirs
     }
+
+    /// The `*_Data` folder inside an install root.
+    fn data_dir_in(self, root: &Path) -> Option<PathBuf> {
+        self.facts().data_dirs.iter().map(|d| root.join(d)).find(|p| p.is_dir())
+    }
+
+    /// Where the game may be: what the launcher recorded, then the usual folders.
     fn candidate_roots(self) -> Vec<PathBuf> {
-        let drives = ["C", "D", "E", "F", "G"];
-        let mut out = Vec::new();
-        for d in drives {
-            match self {
-                GameId::Hsr => {
-                    out.push(PathBuf::from(format!("{d}:\\HoYoPlay\\games\\Star Rail Games")));
-                    out.push(PathBuf::from(format!("{d}:\\Program Files\\HoYoPlay\\games\\Star Rail Games")));
-                    out.push(PathBuf::from(format!("{d}:\\Program Files\\Star Rail\\Games")));
-                    out.push(PathBuf::from(format!("{d}:\\Star Rail\\Games")));
-                }
-                GameId::NexusAnima => {
-                    out.push(PathBuf::from(format!("{d}:\\Program Files\\Nexus Anima\\games\\NexusAnima game")));
-                    out.push(PathBuf::from(format!("{d}:\\Nexus Anima\\games\\NexusAnima game")));
-                    out.push(PathBuf::from(format!("{d}:\\HoYoPlay\\games\\NexusAnima game")));
-                    out.push(PathBuf::from(format!("{d}:\\Program Files\\HoYoPlay\\games\\NexusAnima game")));
+        let mut out = launcher_installs(self.biz());
+        for d in 'C'..='Z' {
+            let drive = PathBuf::from(format!("{d}:\\"));
+            if !drive.is_dir() {
+                continue;
+            }
+            for f in self.facts().folders {
+                for base in ["HoYoPlay\\games", "Program Files\\HoYoPlay\\games", "Program Files", ""] {
+                    out.push(drive.join(base).join(f));
                 }
             }
         }
@@ -71,6 +126,11 @@ impl GameId {
 
     /// Audio channel → (ISO 639-2 code, display title).
     pub fn audio_label(self, channel: u8, overrides: &HashMap<String, String>) -> (String, String) {
+        use crate::cue_audio::{LEAD_B, LEAD_G};
+        if self == GameId::Zzz && channel & (LEAD_B | LEAD_G) != 0 {
+            let (lang, title) = self.audio_label(channel & 15, overrides);
+            return (lang, format!("{title} · {}", if channel & LEAD_B != 0 { "Wise" } else { "Belle" }));
+        }
         if let Some(t) = overrides.get(&channel.to_string()) {
             let code = match t.to_lowercase().as_str() {
                 s if s.starts_with("chi") || s.starts_with("cn") || s.contains("chinese") => "chi",
@@ -82,10 +142,11 @@ impl GameId {
             return (code.into(), t.clone());
         }
         match (self, channel) {
-            (GameId::Hsr, 0) => ("chi".into(), "Chinese".into()),
-            (GameId::Hsr, 1) => ("eng".into(), "English".into()),
-            (GameId::Hsr, 2) => ("jpn".into(), "Japanese".into()),
-            (GameId::Hsr, 3) => ("kor".into(), "Korean".into()),
+            (GameId::Hsr | GameId::Genshin | GameId::Zzz, 0) => ("chi".into(), "Chinese".into()),
+            (GameId::Hsr | GameId::Genshin | GameId::Zzz, 1) => ("eng".into(), "English".into()),
+            (GameId::Hsr | GameId::Genshin | GameId::Zzz, 2) => ("jpn".into(), "Japanese".into()),
+            (GameId::Hsr | GameId::Genshin | GameId::Zzz, 3) => ("kor".into(), "Korean".into()),
+            (GameId::Zzz, crate::cue_audio::NO_VOICE) => ("und".into(), "Music + SFX".into()),
             // TODO(human): Nexus Anima ships 4 ADX voice tracks on channels 1–4 with no
             // language table. Listen to one cutscene per track and map them here, e.g.
             // (GameId::NexusAnima, 1) => ("chi".into(), "Chinese".into()),
@@ -104,15 +165,43 @@ pub struct GameInstall {
     pub video_dirs: Vec<PathBuf>,
 }
 
-/// Accept the install root, the `*_Data` dir, or a parent; return the root.
+/// Install folders HoYoPlay recorded for a game (`hkrpg_global`, `hkrpg_cn`, …).
+fn launcher_installs(biz: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    for vendor in ["Software\\Cognosphere\\HYP", "Software\\miHoYo\\HYP"] {
+        if let Ok(k) = hkcu.open_subkey(vendor) {
+            collect_installs(&k, biz, 6, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_installs(key: &winreg::RegKey, biz: &str, depth: u32, out: &mut Vec<PathBuf>) {
+    let is_game = key.get_value::<String, _>("GameBiz").is_ok_and(|b| b.split('_').next() == Some(biz));
+    if is_game {
+        if let Ok(p) = key.get_value::<String, _>("GameInstallPath") {
+            if !p.is_empty() {
+                out.push(PathBuf::from(p));
+            }
+        }
+    }
+    if depth > 0 {
+        for k in key.enum_keys().flatten() {
+            if let Ok(sub) = key.open_subkey(k) {
+                collect_installs(&sub, biz, depth - 1, out);
+            }
+        }
+    }
+}
+
+/// Accept the install root or the `*_Data` dir; return the root.
 pub fn normalize_root(id: GameId, p: &Path) -> Option<PathBuf> {
-    if p.join(id.data_dir_name()).is_dir() {
+    if id.data_dir_in(p).is_some() {
         return Some(p.to_path_buf());
     }
-    if p.file_name().map(|n| n.eq_ignore_ascii_case(id.data_dir_name())).unwrap_or(false) {
-        return p.parent().map(|x| x.to_path_buf());
-    }
-    None
+    let parent = p.parent()?;
+    (id.data_dir_in(parent)?.file_name()?.eq_ignore_ascii_case(p.file_name()?)).then(|| parent.to_path_buf())
 }
 
 pub fn read_game_version(root: &Path) -> Option<String> {
@@ -125,11 +214,11 @@ pub fn read_game_version(root: &Path) -> Option<String> {
 }
 
 pub fn detect(id: GameId, override_root: Option<&Path>) -> Option<GameInstall> {
-    let root = match override_root {
-        Some(p) => normalize_root(id, p)?,
-        None => id.candidate_roots().into_iter().find(|r| r.join(id.exe()).is_file() && r.join(id.data_dir_name()).is_dir())?,
-    };
-    let data_dir = root.join(id.data_dir_name());
+    // an override that no longer exists falls back to finding the game again
+    let root = override_root
+        .and_then(|p| normalize_root(id, p))
+        .or_else(|| id.candidate_roots().into_iter().find(|r| id.data_dir_in(r).is_some()))?;
+    let data_dir = id.data_dir_in(&root)?;
     let video_dirs = id.video_rel_dirs().iter().map(|r| data_dir.join(r)).filter(|p| p.is_dir()).collect();
     Some(GameInstall { id, title: id.title().into(), version: read_game_version(&root), root, data_dir, video_dirs })
 }
@@ -184,7 +273,27 @@ pub fn category(id: GameId, v: &VideoFile) -> &'static str {
                 "Other"
             }
         }
-        GameId::NexusAnima => "Cutscene",
+        GameId::Genshin => {
+            if n.starts_with("cs_") {
+                "Cutscene"
+            } else {
+                "Other"
+            }
+        }
+        GameId::Zzz => {
+            if n.contains("tutorial") || n.contains("guide") || r.contains("guide/") {
+                "Guide"
+            } else if r.contains("/gacha") || n.contains("avatar") {
+                "Character"
+            } else if r.contains("/procedure/") || r.contains("/mainstory/") || r.contains("cinema") || n.contains("cutscene") {
+                "Cutscene"
+            } else if r.contains("/transfer/") || r.contains("/login") || n.contains("loop") || n.contains("loading") {
+                "Effect / Loop"
+            } else {
+                "Other"
+            }
+        }
+        GameId::NexusAnima | GameId::Hi3 | GameId::PetitPlanet => "Cutscene",
     }
 }
 
@@ -229,14 +338,14 @@ pub fn display_name(id: GameId, stem: &str) -> String {
     if s.len() > 3 && s[..3].eq_ignore_ascii_case("cs_") {
         s = s[3..].to_string();
     }
+    let lc = s.to_ascii_lowercase();
     let mut gender = "";
-    let lc = s.to_lowercase();
-    if lc.ends_with("_f") {
-        gender = " (F)";
-        s.truncate(s.len() - 2);
-    } else if lc.ends_with("_m") {
-        gender = " (M)";
-        s.truncate(s.len() - 2);
+    for (suffix, label) in [("_f", " (F)"), ("_m", " (M)"), ("_girl", " (F)"), ("_boy", " (M)")] {
+        if lc.ends_with(suffix) {
+            gender = label;
+            s.truncate(s.len() - suffix.len());
+            break;
+        }
     }
     format!("{}{}", s.replace('_', " · "), gender)
 }
@@ -247,6 +356,7 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(display_name(GameId::Hsr, "CS_Chap01_Act010_f"), "Chap01 · Act010 (F)");
+        assert_eq!(display_name(GameId::Genshin, "Cs_Sumeru_AQ30220701_ALC_Boy"), "Sumeru · AQ30220701 · ALC (M)");
         assert_eq!(display_name(GameId::NexusAnima, "0d61d3d5c1b88279"), "0d61d3d5c1b88279");
     }
 }

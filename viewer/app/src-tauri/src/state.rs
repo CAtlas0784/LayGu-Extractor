@@ -100,7 +100,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub repo_root: Option<PathBuf>,
     pub settings: RwLock<Settings>,
-    pub keys: RwLock<KeyStore>,
+    pub keys: RwLock<HashMap<GameId, KeyStore>>,
     pub games: RwLock<HashMap<GameId, GameState>>,
     pub thumbs: ThumbQueue,
     pub jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -148,7 +148,7 @@ impl AppState {
             data_dir,
             repo_root,
             settings: RwLock::new(settings),
-            keys: RwLock::new(KeyStore::default()),
+            keys: RwLock::new(HashMap::new()),
             games: RwLock::new(HashMap::new()),
             thumbs: ThumbQueue::default(),
             jobs: Mutex::new(HashMap::new()),
@@ -187,7 +187,8 @@ impl AppState {
 
     /// Where the downloaded release history of a game's videos is kept.
     pub fn history_path(&self, id: GameId) -> Option<PathBuf> {
-        (id == GameId::Hsr).then(|| self.data_dir.join("keys").join("hkrpg_history.json"))
+        let none = matches!(id, GameId::NexusAnima | GameId::Hi3);
+        (!none).then(|| self.data_dir.join("keys").join(format!("{}_history.json", id.biz())))
     }
 
     pub fn history(&self, id: GameId) -> Option<usm_core::history::History> {
@@ -195,11 +196,16 @@ impl AppState {
     }
 
     pub fn reload_keys(&self) {
-        *self.keys.write() = KeyStore::load(self.key_dirs());
+        let dirs = self.key_dirs();
+        *self.keys.write() = GameId::ALL.into_iter().map(|id| (id, KeyStore::load(id, dirs.clone()))).collect();
     }
 
-    pub fn user_key_file(&self) -> PathBuf {
-        self.data_dir.join("keys").join("hsr-user-keys.json")
+    pub fn keys_of(&self, id: GameId) -> KeyStore {
+        self.keys.read().get(&id).cloned().unwrap_or_default()
+    }
+
+    pub fn user_key_file(&self, id: GameId) -> PathBuf {
+        self.data_dir.join("keys").join(format!("{}-user-keys.json", id.slug()))
     }
 
     /// Remember the ffmpeg/vgmstream that were found in settings.json, so the
@@ -310,7 +316,7 @@ impl AppState {
         let files = games::scan(&install);
         let mut library = Library::load(&self.library_path(id));
         let summary = {
-            let keys = self.keys.read();
+            let keys = self.keys_of(id);
             let kv = |stem: &str| if id == GameId::Hsr { keys.first_version(stem) } else { None };
             library.update(&files, install.version.as_deref(), &kv)
         };
@@ -357,18 +363,20 @@ impl AppState {
     }
 
     pub fn items(&self, id: GameId) -> Vec<Item> {
+        // takes the games lock itself
+        let music = crate::music::load_links(self, id);
         let games = self.games.read();
         let Some(g) = games.get(&id) else { return vec![] };
-        let keys = self.keys.read();
+        let all_keys = self.keys.read();
+        let Some(keys) = all_keys.get(&id) else { return vec![] };
         let vc = self.video_config.read();
         let labels = self.audio_labels(id);
-        let music = crate::music::load_links(self, id);
         g.files
             .iter()
             .map(|f| {
                 let e = g.library.entries.get(&f.rel);
                 let info = e.and_then(|e| e.info.clone()).unwrap_or_default();
-                let res = keys.resolve(&f.stem);
+                let res = keys.resolve_file(&f.path);
                 let status = media::quick_status(&info, &res);
                 let thumb = self.thumb_path(id, f);
                 Item {
@@ -390,13 +398,15 @@ impl AppState {
                     audio: info
                         .audio_channels
                         .iter()
-                        .map(|&c| {
+                        .copied()
+                        .chain(if info.audio_channels.is_empty() { crate::cue_audio::channels(id, &f.stem) } else { vec![] })
+                        .map(|c| {
                             let (lang, title) = id.audio_label(c, &labels);
                             AudioChannel { channel: c, lang, title }
                         })
                         .collect(),
-                    video_id: vc.get(&f.stem.to_lowercase()).map(|v| v.0),
-                    caption: vc.get(&f.stem.to_lowercase()).map(|v| v.1.clone()).filter(|c| !c.is_empty()),
+                    video_id: vc.get(&f.stem.to_lowercase()).filter(|_| id == GameId::Hsr).map(|v| v.0),
+                    caption: vc.get(&f.stem.to_lowercase()).filter(|_| id == GameId::Hsr).map(|v| v.1.clone()).filter(|c| !c.is_empty()),
                     thumb: thumb.is_file().then(|| thumb.to_string_lossy().into_owned()),
                     thumb_failed: self.thumbs.failed.lock().contains(&(id, f.rel.clone())),
                     music: crate::music::for_cutscene(&music, &f.rel),

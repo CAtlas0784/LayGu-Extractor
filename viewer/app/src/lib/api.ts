@@ -1,7 +1,7 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-export type GameSlug = 'hsr' | 'nexus_anima';
+export type GameSlug = 'hsr' | 'genshin' | 'zzz' | 'nexus_anima' | 'hi3' | 'petit_planet';
 export type KeyStatus = 'plain' | 'legacy' | 'aes' | 'missing_key';
 
 export interface GameInfo {
@@ -199,15 +199,16 @@ export const api = {
     subtitleLangs: string[],
     subtitleFiles: boolean,
   ) => invoke<string>('export_items', { game, rels, outDir, format, skipExisting, includeBgm, musicFiles, subtitleLangs, subtitleFiles }),
-  getSubtitles: (game: GameSlug, rel: string | null, lang: string | null) => invoke<SubtitleData>('get_subtitles', { game, rel, lang }),
-  subtitleFont: (game: GameSlug) => invoke<string | null>('subtitle_font', { game }),
+  getSubtitles: (game: GameSlug, rel: string | null, lang: string | null, channel: number | null = null) =>
+    invoke<SubtitleData>('get_subtitles', { game, rel, lang, channel }),
+  subtitleFont: (game: GameSlug, lang: string) => invoke<string | null>('subtitle_font', { game, lang }),
   prepareBgm: (game: GameSlug, rel: string) => invoke<string>('prepare_bgm', { game, rel }),
   cancelJob: (job: string) => invoke<void>('cancel_job', { job }),
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
   toolsInfo: () => invoke<ToolsInfo>('tools_info'),
   keyInfo: () => invoke<KeyInfo>('key_info'),
-  importKeys: (path: string) => invoke<string>('import_keys', { path }),
+  importKeys: (game: GameSlug, path: string) => invoke<string>('import_keys', { game, path }),
   refreshKeys: () => invoke<KeyInfo>('refresh_keys'),
   reveal: (path: string) => invoke<void>('reveal', { path }),
   clearCache: (what: 'thumbs' | 'cache') => invoke<void>('clear_cache', { what }),

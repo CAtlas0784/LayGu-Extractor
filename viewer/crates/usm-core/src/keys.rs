@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::crypto::derive_video_aes_key;
+use crate::games::GameId;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AesCandidate {
@@ -79,7 +80,10 @@ pub struct UserEntry {
 /// `runtime_video_keys.jsonl` (or `output/videos/…`), `hsr-user-keys.json` (or `output/…`).
 #[derive(Debug, Clone, Default)]
 pub struct KeyStore {
+    /// Keys are per game: the same file name can exist in several games.
+    pub game: Option<GameId>,
     pub dirs: Vec<PathBuf>,
+    by_path: HashMap<String, u64>,         // lc path below Video/HD, no .usm -> key
     bundled: HashMap<String, u64>,         // exact stem -> key
     bundled_lc: HashMap<String, u64>,      // lowercase stem -> key
     latest: HashMap<String, Vec<(String, u64)>>, // lowercase stem -> [(version, key)] newest first
@@ -134,15 +138,49 @@ fn strip_gender(stem: &str) -> Option<&str> {
 }
 
 impl KeyStore {
-    pub fn load(dirs: Vec<PathBuf>) -> Self {
-        let mut s = KeyStore { dirs, ..Default::default() };
+    pub fn load(game: GameId, dirs: Vec<PathBuf>) -> Self {
+        let mut s = KeyStore { game: Some(game), dirs, ..Default::default() };
         s.reload();
         s
     }
 
+    /// The online key tables of a game, as published by hoyo-files.
+    pub fn catalog_files(game: GameId) -> Vec<String> {
+        match game {
+            GameId::NexusAnima | GameId::Hi3 => vec![],
+            GameId::Zzz => vec!["nap_keys.json".into(), "nap_keys_by_path.json".into()],
+            g => vec![format!("{}_keys.json", g.biz())],
+        }
+    }
+
+    /// Keys of games other than HSR: the online tables plus the user's own.
+    fn reload_catalog_only(&mut self, game: GameId) {
+        let dirs = self.dirs.clone();
+        for p in first_existing(&dirs, &[&format!("{}_keys_by_path.json", game.biz())]) {
+            if let Some(Value::Object(m)) = read_json(&p).as_ref().and_then(|v| v.get("keys")) {
+                for (k, v) in m {
+                    if let Some(n) = v.as_str().and_then(|s| u64::from_str_radix(s, 16).ok()).filter(|n| *n != 0) {
+                        self.by_path.entry(k.to_lowercase()).or_insert(n);
+                    }
+                }
+            }
+        }
+        for p in first_existing(&dirs, &[&format!("{}_keys.json", game.biz())]) {
+            if let Some(Value::Object(m)) = read_json(&p) {
+                self.external_detail = "hoyofiles".into();
+                self.ingest_catalog_keys(&m);
+            }
+        }
+        self.load_user(&[&format!("{}-user-keys.json", game.slug())]);
+    }
+
     pub fn reload(&mut self) {
         let dirs = self.dirs.clone();
-        *self = KeyStore { dirs: dirs.clone(), ..Default::default() };
+        *self = KeyStore { game: self.game, dirs: dirs.clone(), ..Default::default() };
+        if let Some(g) = self.game.filter(|g| *g != GameId::Hsr) {
+            self.reload_catalog_only(g);
+            return;
+        }
 
         for p in first_existing(&dirs, &["usm_keys.json", "assets/usm_keys.json"]) {
             if let Some(Value::Object(m)) = read_json(&p) {
@@ -221,7 +259,11 @@ impl KeyStore {
                 }
             }
         }
-        let users = first_existing(&dirs, &["hsr-user-keys.json", "output/hsr-user-keys.json"]);
+        self.load_user(&["hsr-user-keys.json", "output/hsr-user-keys.json"]);
+    }
+
+    fn load_user(&mut self, names: &[&str]) {
+        let users = first_existing(&self.dirs, names);
         self.user_file = users.first().cloned();
         for p in users {
             if let Some(v) = read_json(&p) {
@@ -241,6 +283,9 @@ impl KeyStore {
             let lc = name.to_lowercase();
             match entry {
                 Value::Object(o) => {
+                    if let Some(n) = o.get("mask").and_then(|m| m.as_str()).and_then(|m| u64::from_str_radix(m, 16).ok()).filter(|n| *n != 0) {
+                        self.hex_legacy.entry(lc.clone()).or_insert(n);
+                    }
                     if let Some(aes) = o.get("aes").and_then(|a| a.as_str()) {
                         if aes.len() == 32 && hex::decode(aes).is_ok() {
                             let audio = o.get("audio").and_then(|a| a.as_str()).map(|s| s.to_string());
@@ -295,6 +340,21 @@ impl KeyStore {
         None
     }
 
+    /// Keys for a file; a key listed for its exact path beats one for its name.
+    pub fn resolve_file(&self, path: &Path) -> Resolution {
+        let full = path.to_string_lossy().replace('\\', "/");
+        let mut r = self.resolve(stem_of(&full));
+        if !self.by_path.is_empty() {
+            let lc = full.to_lowercase();
+            let rel = lc.split_once("/video/hd/").map_or(lc.as_str(), |(_, rel)| rel).trim_end_matches(".usm");
+            if let Some(k) = self.by_path.get(rel) {
+                r.legacy.retain(|l| l.key != *k);
+                r.legacy.insert(0, LegacyCandidate { key: *k, source: "external_catalog".into(), detail: "/path".into() });
+            }
+        }
+        r
+    }
+
     pub fn resolve(&self, stem: &str) -> Resolution {
         let lc = stem.to_lowercase();
         let mut r = Resolution::default();
@@ -341,7 +401,9 @@ impl KeyStore {
         if let Some(k) = self.bundled.get(stem).or_else(|| Self::legacy_lookup(&self.bundled_lc, stem)) {
             r.legacy.push(LegacyCandidate { key: *k, source: "bundled".into(), detail: String::new() });
         }
-        if let Some(k) = Self::legacy_lookup(&self.hex_legacy, stem) {
+        // the _f/_m fallback is an HSR naming habit; elsewhere names match exactly
+        let hex_key = if self.game == Some(GameId::Hsr) { Self::legacy_lookup(&self.hex_legacy, stem) } else { self.hex_legacy.get(&lc) };
+        if let Some(k) = hex_key {
             r.legacy.push(LegacyCandidate { key: *k, source: "external_catalog".into(), detail: self.external_detail.clone() });
         }
         // de-duplicate by value keeping first (highest priority)
@@ -472,6 +534,16 @@ mod tests {
         t2.insert("cs_b".to_string(), 7u64);
         assert_eq!(KeyStore::legacy_lookup(&t2, "CS_B_m"), Some(&7));
         assert_eq!(KeyStore::legacy_lookup(&t2, "CS_B1"), None);
+    }
+
+    #[test]
+    fn path_key_beats_name_key() {
+        let mut s = KeyStore { game: Some(GameId::Zzz), ..Default::default() };
+        s.hex_legacy.insert("a".into(), 1);
+        s.by_path.insert("activity/a".into(), 2);
+        let key = |p: &str| s.resolve_file(Path::new(p)).legacy[0].key;
+        assert_eq!(key("X:/G/Z_Data/StreamingAssets/Video/HD/Activity/A.usm"), 2);
+        assert_eq!(key("X:/G/Z_Data/StreamingAssets/Video/HD/Other/A.usm"), 1);
     }
 
     #[test]

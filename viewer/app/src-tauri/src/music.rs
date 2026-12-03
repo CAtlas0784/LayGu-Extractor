@@ -105,11 +105,28 @@ fn index_path(st: &AppState, id: GameId) -> PathBuf {
 }
 
 pub fn load_links(st: &AppState, id: GameId) -> Links {
+    if let Some(music) = crate::cue_audio::music_by_stem(id) {
+        let games = st.games.read();
+        let files = games.get(&id).map(|g| g.files.as_slice()).unwrap_or_default();
+        return links_from_data(files, &music);
+    }
     std::fs::read_to_string(links_path(st, id))
         .ok()
         .and_then(|t| serde_json::from_str::<Links>(&t).ok())
         .filter(|l| l.version == FP_VERSION)
         .unwrap_or_default()
+}
+
+/// Links that come straight from the game's data: every video counts as done.
+fn links_from_data(files: &[games::VideoFile], music: &HashMap<String, Vec<Match>>) -> Links {
+    let cutscenes = files
+        .iter()
+        .map(|f| {
+            let matches = music.get(&f.stem.to_lowercase()).cloned().unwrap_or_default();
+            (f.rel.clone(), Analyzed { size: f.size, mtime: f.mtime, matches, timing: None })
+        })
+        .collect();
+    Links { version: FP_VERSION, cutscenes, ..Default::default() }
 }
 
 fn save_links(st: &AppState, id: GameId, l: &Links) -> Result<()> {
@@ -206,6 +223,9 @@ fn emit(app: &AppHandle, st: &AppState, p: Progress, id: GameId) {
 /// Bring the index and the cutscene links up to date. Returns quickly when
 /// nothing changed; only one analysis per game runs at a time.
 pub fn analyze(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> {
+    if crate::cue_audio::music_by_stem(id).is_some() {
+        return Ok(()); // nothing to work out
+    }
     {
         let mut busy = st.music_busy.0.lock();
         if busy.contains_key(&id) {
@@ -248,6 +268,9 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
             for w in 0..worker_count() {
                 let (list, tools, next, done, results, work, slug) = (&list, &tools, &next, &done, &results, work.join(w.to_string()), &slug);
                 s.spawn(move || loop {
+                    while crate::subtitles::READING.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(t) = list.get(i) else { break };
                     if let Ok(r) = fingerprint::track_landmarks(t, tools, &work, &|| false) {
@@ -290,7 +313,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         save_links(st, id, &links)?;
         return Ok(());
     }
-    let keys = st.keys.read().clone();
+    let keys = st.keys_of(id);
     let next = AtomicUsize::new(0);
     let links = Mutex::new(links);
     let done = AtomicUsize::new(0);
@@ -299,6 +322,9 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
             let (todo, tools, keys, next, links, done, index, slug) = (&todo, &tools, &keys, &next, &links, &done, &index, &slug);
             let work = work.join(format!("c{w}"));
             s.spawn(move || loop {
+                while crate::subtitles::READING.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(f) = todo.get(i) else { break };
                 let matches = match fingerprint::cutscene_landmarks(&f.path, &f.stem, keys, tools, &work, &|| false) {
