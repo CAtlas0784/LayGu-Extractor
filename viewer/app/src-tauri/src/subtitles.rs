@@ -197,7 +197,7 @@ pub fn export_tracks(c: &Cache, stem: &str, langs: &[String], mkv: bool, font: O
         let (code, name) = language_tags(lang);
         tracks.push((path, code.to_string(), name.to_string()));
     }
-    Ok(Subs { font: font.filter(|_| mkv && !tracks.is_empty()), tracks })
+    Ok(Subs { font: font.filter(|_| mkv && !tracks.is_empty()), tracks, fit_audio: false })
 }
 
 /// `<stem>.<lang>.srt` next to the video.

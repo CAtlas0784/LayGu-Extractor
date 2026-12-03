@@ -290,7 +290,7 @@ fn analyze_inner(app: &AppHandle, st: &Arc<AppState>, id: GameId) -> Result<()> 
         save_links(st, id, &links)?;
         return Ok(());
     }
-    let keys = st.keys.read().clone();
+    let keys = st.keys_of(id);
     let next = AtomicUsize::new(0);
     let links = Mutex::new(links);
     let done = AtomicUsize::new(0);

@@ -3,6 +3,7 @@
 
 pub mod captions;
 pub mod crypto;
+pub mod cue_audio;
 pub mod fingerprint;
 pub mod games;
 pub mod history;

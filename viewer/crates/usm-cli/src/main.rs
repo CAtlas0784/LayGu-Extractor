@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
 use usm_core::{games, keys::KeyStore, media, usm};
 
@@ -24,11 +24,14 @@ fn tools() -> media::Tools {
     }
 }
 
+fn tempfile_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("usm-{name}-{}", std::process::id()))
+}
+
 fn parse_game(s: &str) -> Result<games::GameId> {
     Ok(match s {
-        "hsr" => games::GameId::Hsr,
-        "nexus_anima" | "na" => games::GameId::NexusAnima,
-        _ => bail!("unknown game {s}"),
+        "na" => games::GameId::NexusAnima,
+        _ => games::GameId::ALL.into_iter().find(|g| g.slug() == s).with_context(|| format!("unknown game {s}"))?,
     })
 }
 
@@ -87,7 +90,7 @@ fn main() -> Result<()> {
         Some("index") => {
             let id = parse_game(pos.get(1).context("game")?)?;
             let inst = games::detect(id, pos.get(2).map(Path::new)).context("game not found")?;
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(id, key_dirs);
             let t0 = std::time::Instant::now();
             let files = games::scan(&inst);
             let mut enc: HashMap<String, usize> = HashMap::new();
@@ -97,7 +100,7 @@ fn main() -> Result<()> {
                 let info = usm::inspect(&f.path)?;
                 *enc.entry(info.encryption.clone()).or_default() += 1;
                 *codecs.entry(format!("{:?}/{:?}x{}", info.video_codec, info.audio_format, info.audio_channels.len())).or_default() += 1;
-                let st = media::quick_status(&info, &ks.resolve(&f.stem));
+                let st = media::quick_status(&info, &ks.resolve_file(&f.path));
                 *status.entry(format!("{st:?}")).or_default() += 1;
             }
             println!("{} files in {:.2}s", files.len(), t0.elapsed().as_secs_f32());
@@ -108,14 +111,14 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&usm::inspect(&p)?)?);
         }
         Some("keystat") => {
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             println!("{}", serde_json::to_string_pretty(&ks.counts())?);
         }
         Some("demux") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             let out = PathBuf::from(pos.get(2).context("out")?);
             let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let plan = media::plan(&p, &stem, &ks, &tools())?;
             println!("plan: {}", plan.label);
             let r = usm::demux_to_dir(&p, &out, &stem, &plan.dec, Default::default(), &never)?;
@@ -130,7 +133,7 @@ fn main() -> Result<()> {
             let p = PathBuf::from(pos.get(1).context("file")?);
             let out = PathBuf::from(pos.get(2).context("out")?);
             let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let t = tools();
             let plan = media::plan(&p, &stem, &ks, &t)?;
             println!("plan: {}", plan.label);
@@ -218,7 +221,7 @@ fn main() -> Result<()> {
             let p = PathBuf::from(pos.get(1).context("usm")?);
             let idx = usm_core::fingerprint::Index::load(Path::new(pos.get(2).context("index")?))?;
             let stem = usm_core::keys::stem_of(&p.to_string_lossy()).to_string();
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let t0 = std::time::Instant::now();
             let q = usm_core::fingerprint::cutscene_landmarks(&p, &stem, &ks, &tools(), &std::env::temp_dir().join("laygu-fp"), &|| false)?;
             if q.is_empty() {
@@ -239,7 +242,7 @@ fn main() -> Result<()> {
             let min: u32 = pos.get(3).and_then(|s| s.parse().ok()).unwrap_or(80);
             let inst = games::detect(id, None).context("game not found")?;
             let files = games::scan(&inst);
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let tools = tools();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let (mut hits, mut silent, mut done) = (0usize, 0usize, 0usize);
@@ -284,7 +287,7 @@ fn main() -> Result<()> {
             std::fs::create_dir_all(&out)?;
             let inst = games::detect(id, None).context("game not found")?;
             let stem = usm_core::keys::stem_of(&p.to_string_lossy()).to_string();
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let tools = tools();
             let work = std::env::temp_dir().join("laygu-voice");
             let q = fingerprint::cutscene_landmarks(&p, &stem, &ks, &tools, &work, &|| false)?;
@@ -345,7 +348,7 @@ fn main() -> Result<()> {
             let wem = PathBuf::from(pos.get(2).context("wem")?);
             let offset: f64 = pos.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.0);
             let stem = usm_core::keys::stem_of(&p.to_string_lossy()).to_string();
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let t = tools();
             let work = std::env::temp_dir().join("laygu-corr");
             let plan = media::plan(&p, &stem, &ks, &t)?;
@@ -425,11 +428,32 @@ fn main() -> Result<()> {
             let p = PathBuf::from(pos.get(1).context("file")?);
             println!("{:?}", usm::video_timing(&p));
         }
+        Some("cue-audio") => {
+            // usm cue-audio <stem|all> [out.wav] [channel] : sound of a ZZZ video
+            use usm_core::cue_audio;
+            let inst = games::detect(games::GameId::Zzz, None).context("game not found")?;
+            let files = games::scan(&inst);
+            let stems: Vec<String> = files.iter().map(|f| f.stem.clone()).collect();
+            let t0 = std::time::Instant::now();
+            let map = cue_audio::build(&inst.data_dir, &stems);
+            let voiced = map.values().filter(|c| !c.voice.is_empty()).count();
+            println!("{} of {} videos have sound, {voiced} with voice; {:.1}s", map.len(), files.len(), t0.elapsed().as_secs_f32());
+            let want = pos.get(1).context("stem or all")?;
+            if let Some(c) = map.get(&want.to_lowercase()) {
+                println!("{c:#?}");
+                if let Some(out) = pos.get(2) {
+                    let ch = pos.get(3).and_then(|c| c.parse().ok()).unwrap_or(c.channels()[0]);
+                    let work = tempfile_dir("cue");
+                    cue_audio::mix(&c.sources(ch), &tools(), &work, Path::new(out), &never)?;
+                    let _ = std::fs::remove_dir_all(work);
+                }
+            }
+        }
         Some("thumb") => {
             let p = PathBuf::from(pos.get(1).context("file")?);
             let out = PathBuf::from(pos.get(2).context("out")?);
             let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-            let ks = KeyStore::load(key_dirs);
+            let ks = KeyStore::load(game, key_dirs);
             let t = tools();
             let plan = media::plan(&p, &stem, &ks, &t)?;
             media::thumbnail(&p, &plan, &t, &out, 480)?;

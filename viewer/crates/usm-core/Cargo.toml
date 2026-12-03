@@ -16,5 +16,6 @@ walkdir = "2"
 memchr = "2"
 tempfile = "3"
 rustfft = "6"
+winreg = "0.56"
 
 [dev-dependencies]

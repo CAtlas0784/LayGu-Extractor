@@ -166,7 +166,7 @@ pub fn probe_legacy_key(path: &Path, key: u64, tools: &Tools, n: usize) -> bool 
 
 /// Choose the decryption for a file exactly like `UsmConverter.convert_usm`.
 pub fn plan(path: &Path, stem: &str, keys: &KeyStore, tools: &Tools) -> Result<Plan> {
-    let res = keys.resolve(stem);
+    let res = keys.resolve_file(path);
     let nonce = usm::read_nonce(path);
     let is_aes = matches!(nonce, Some(n) if n.iter().any(|&b| b != 0));
 
@@ -276,6 +276,8 @@ pub struct Subs {
     pub tracks: Vec<(PathBuf, String, String)>,
     /// Font attached to MKV files so players render the ASS in it.
     pub font: Option<PathBuf>,
+    /// Pad or cut the audio to the length of the video.
+    pub fit_audio: bool,
 }
 
 /// Mux demuxed video + decoded WAVs into `out` (written atomically via `.part`).
@@ -327,6 +329,9 @@ pub fn mux(
         }
     }
     cmd.args(["-c:v", "copy"]);
+    if subs.fit_audio && !audio.is_empty() {
+        cmd.args(["-af", "apad", "-shortest", "-fflags", "+shortest", "-max_interleave_delta", "100M"]);
+    }
     if !audio.is_empty() {
         match (container, codec) {
             (Container::Preview, VideoCodec::Ivf) => cmd.args(["-c:a", "libopus", "-b:a", "160k"]),

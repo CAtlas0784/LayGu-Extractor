@@ -76,6 +76,8 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
   const lastClicked = useRef<string | null>(null);
   const gameRef = useRef(game);
   gameRef.current = game;
+  const gamesRef = useRef(games);
+  gamesRef.current = games;
 
   const toast = useCallback((msg: string, kind: Toast['kind'] = 'ok') => {
     const id = Date.now() + Math.random();
@@ -128,8 +130,8 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
         refreshGames();
         if (e.game === gameRef.current) refreshItems(e.game);
         setScanning(false);
-        if (e.reason !== 'startup' && (e.new || e.changed)) {
-          const title = e.game === 'hsr' ? 'Star Rail' : 'Nexus Anima';
+        if (e.reason !== 'startup' && e.reason !== 'catalog' && (e.new || e.changed)) {
+          const title = gamesRef.current.find((g) => g.id === e.game)?.title ?? e.game;
           toast(`${title}: ${t.updateToast(e.new, e.changed, e.version)}`, 'info');
         } else if (e.reason === 'startup' && e.version_changed && (e.new || e.changed)) {
           toast(t.updateToast(e.new, e.changed, e.version), 'info');
@@ -313,7 +315,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
           <span className="text-[17px] font-light leading-none tracking-[-0.02em] text-fg-3">viewer</span>
         </div>
         <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-fg-3">{t.games}</div>
-        {games.map((g) => (
+        {games.filter((g) => g.installed || g.id === game).map((g) => (
           <button
             key={g.id}
             disabled={!g.installed}
@@ -359,6 +361,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
       <main className="relative flex min-w-0 flex-1 flex-col">
         {page === 'settings' ? (
           <SettingsView
+            game={game}
             games={games}
             settings={settings}
             onSaved={(s) => {

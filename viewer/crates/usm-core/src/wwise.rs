@@ -181,6 +181,9 @@ pub fn music_packages(game: GameId, data_dir: &Path) -> Vec<PathBuf> {
     let dirs: &[&str] = match game {
         GameId::Hsr => &["StreamingAssets/Audio/AudioPackage/Windows", "Persistent/Audio/AudioPackage/Windows"],
         GameId::NexusAnima => &["PersistentAssets/Audio/Pck", "StreamingAssets/Audio/Pck"],
+        GameId::Genshin => &["StreamingAssets/AudioAssets", "Persistent/AudioAssets"],
+        GameId::Zzz => &["StreamingAssets/Audio/Windows/Full", "Persistent/Audio/Windows/Full"],
+        GameId::Hi3 | GameId::PetitPlanet => &[],
     };
     let mut out = Vec::new();
     for d in dirs {
@@ -197,6 +200,9 @@ pub fn music_packages(game: GameId, data_dir: &Path) -> Vec<PathBuf> {
                 GameId::Hsr => name.starts_with("Music") || name.eq_ignore_ascii_case("Extra.pck"),
                 // Nexus Anima mixes music into its streamed packages.
                 GameId::NexusAnima => name.contains("Stream"),
+                GameId::Genshin => name.starts_with("Music"),
+                GameId::Zzz => name.starts_with("Streamed_SFX"),
+                GameId::Hi3 | GameId::PetitPlanet => false,
             };
             if keep {
                 out.push(p);
