@@ -155,11 +155,13 @@ fn main() -> Result<()> {
                 let cues = captions::cues(&inst.data_dir, &captions::video_table(&inst.data_dir), &std::fs::read(textmap)?, &stem);
                 anyhow::ensure!(!cues.is_empty(), "no subtitles for {stem}");
                 let mkv = container == media::Container::ExportMkv;
+                let font = captions::game_font(&inst.data_dir, lang);
+                let family = font.as_deref().and_then(captions::font_family).unwrap_or_else(|| "Arial".into());
                 std::fs::create_dir_all(&work)?;
                 let file = work.join(if mkv { "sub.ass" } else { "sub.srt" });
-                std::fs::write(&file, if mkv { captions::to_ass(&cues, captions::GAME_FONT_FAMILY, 1920, 1080) } else { captions::to_srt(&cues) })?;
+                std::fs::write(&file, if mkv { captions::to_ass(&cues, &family, 1920, 1080) } else { captions::to_srt(&cues) })?;
                 subs.tracks.push((file, "und".into(), lang.clone()));
-                subs.font = captions::game_font(&inst.data_dir).filter(|_| mkv);
+                subs.fonts.extend(font.filter(|_| mkv));
             }
             let r = media::render_with(&p, &stem, &plan, &t, &out, container, None, &labels, &[], &subs, &never);
             let _ = std::fs::remove_dir_all(&work);
@@ -421,6 +423,72 @@ fn main() -> Result<()> {
             } else {
                 for c in captions::cues(&inst.data_dir, &table, &textmap, stem) {
                     println!("{:7.2}-{:7.2}  {}", c.start, c.end, c.text.lines().collect::<Vec<_>>().join(" / "));
+                }
+            }
+        }
+        Some("srt") => {
+            // usm srt <stem|all> [lang] : subtitles read from the Genshin install
+            let inst = games::detect(games::GameId::Genshin, None).context("game not found")?;
+            let stems: Vec<String> = games::scan(&inst).into_iter().map(|f| f.stem).collect();
+            let t0 = std::time::Instant::now();
+            let all = usm_core::srt::load(&inst.data_dir, &stems);
+            println!("{:.1}s; {} videos", t0.elapsed().as_secs_f32(), stems.len());
+            for (l, v) in &all {
+                println!("{l}: {} videos, {} lines", v.len(), v.values().map(Vec::len).sum::<usize>());
+            }
+            if let Some(cues) = all.get(pos.get(2).map_or("en", |s| s)).and_then(|v| v.get(&pos.get(1)?.to_lowercase())) {
+                for c in cues {
+                    println!("{:7.2}-{:7.2}  {}", c.start, c.end, c.text.lines().collect::<Vec<_>>().join(" / "));
+                }
+            }
+        }
+        Some("timelines") => {
+            // usm timelines <stem|all> [lang] [voice] : subtitles read from the ZZZ install
+            use usm_core::timeline;
+            let inst = games::detect(games::GameId::Zzz, None).context("game not found")?;
+            let stems: Vec<String> = games::scan(&inst).into_iter().map(|f| f.stem.to_lowercase()).collect();
+            let t0 = std::time::Instant::now();
+            let files = timeline::blocks(&inst.data_dir);
+            let found = timeline::read_all(&files);
+            let all = timeline::merge(files.iter().map(|f| f.as_path()).zip(&found));
+            println!("{} blocks in {:.1}s; {} timelines", files.len(), t0.elapsed().as_secs_f32(), all.len());
+            let mut unmatched: Vec<_> = all.keys().filter(|k| !stems.contains(k)).collect();
+            unmatched.sort();
+            println!("{} timelines without a video: {unmatched:?}", unmatched.len());
+            let mut missing: Vec<_> = stems.iter().filter(|s| s.contains("_ep") && timeline::find(&all, s).is_none()).collect();
+            missing.sort();
+            println!("{} _EP videos without a timeline: {missing:?}", missing.len());
+            let wanted: std::collections::HashSet<&str> = all.values().flat_map(|v| v.values()).flatten().map(|l| l.key.as_str()).collect();
+            let t0 = std::time::Instant::now();
+            let texts = timeline::texts(&timeline::table_files(&inst.data_dir), &wanted);
+            println!("{} keys, texts in {:.1}s", wanted.len(), t0.elapsed().as_secs_f32());
+            for (l, t) in &texts {
+                println!("  {l}: {}", t.len());
+            }
+            println!("{} videos with subtitles", stems.iter().collect::<std::collections::HashSet<_>>().into_iter().filter(|s| timeline::find(&all, s).is_some()).count());
+            for (l, t) in &texts {
+                let mut gaps: Vec<_> = stems.iter().filter(|s| timeline::find(&all, s).is_some_and(|v| v.values().flatten().any(|l| !t.contains_key(&l.key)))).collect();
+                gaps.sort();
+                gaps.dedup();
+                println!("{l}: videos with missing text {gaps:?}");
+            }
+            let mut marks: HashMap<String, usize> = HashMap::new();
+            for t in texts.values().flat_map(|t| t.values()) {
+                for (open, close) in [('<', '>'), ('{', '}'), ('[', ']')] {
+                    if let Some((_, r)) = t.split_once(open) {
+                        if let Some((m, _)) = r.split_once(close) {
+                            *marks.entry(format!("{open}{m}{close}")).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            println!("{marks:?}");
+            let empty = HashMap::new();
+            let text = texts.get(pos.get(2).map_or("en", |s| s)).unwrap_or(&empty);
+            for (voice, lines) in all.get(&pos.get(1).context("stem")?.to_lowercase()).into_iter().flatten() {
+                println!("voice {voice}");
+                for l in lines {
+                    println!("{:7.2}-{:7.2}  {} {:?}", l.start, l.end, l.key, text.get(&l.key));
                 }
             }
         }

@@ -363,13 +363,14 @@ impl AppState {
     }
 
     pub fn items(&self, id: GameId) -> Vec<Item> {
+        // takes the games lock itself
+        let music = crate::music::load_links(self, id);
         let games = self.games.read();
         let Some(g) = games.get(&id) else { return vec![] };
         let all_keys = self.keys.read();
         let Some(keys) = all_keys.get(&id) else { return vec![] };
         let vc = self.video_config.read();
         let labels = self.audio_labels(id);
-        let music = crate::music::load_links(self, id);
         g.files
             .iter()
             .map(|f| {

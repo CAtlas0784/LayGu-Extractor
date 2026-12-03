@@ -274,8 +274,8 @@ pub fn output_ext(codec: VideoCodec, c: Container) -> &'static str {
 pub struct Subs {
     /// (ASS or SRT file, ISO 639-2 language, title); the first is the default.
     pub tracks: Vec<(PathBuf, String, String)>,
-    /// Font attached to MKV files so players render the ASS in it.
-    pub font: Option<PathBuf>,
+    /// Fonts attached to MKV files so players render the ASS in them.
+    pub fonts: Vec<PathBuf>,
     /// Pad or cut the audio to the length of the video.
     pub fit_audio: bool,
 }
@@ -321,8 +321,11 @@ pub fn mux(
         cmd.args(["-disposition:s:0", "default"]);
         if container == Container::ExportMkv {
             cmd.args(["-c:s", "ass"]);
-            if let Some(font) = &subs.font {
-                cmd.arg("-attach").arg(font).args(["-metadata:s:t", "mimetype=application/x-truetype-font"]);
+            for font in &subs.fonts {
+                cmd.arg("-attach").arg(font);
+            }
+            if !subs.fonts.is_empty() {
+                cmd.args(["-metadata:s:t", "mimetype=application/x-truetype-font"]);
             }
         } else {
             cmd.args(["-c:s", "mov_text"]);

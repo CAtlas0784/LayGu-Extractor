@@ -356,7 +356,7 @@ pub fn lookup_text(textmap: &[u8], wanted: &HashSet<u64>) -> HashMap<u64, String
 
 /// Turn TextMap markup into what the player reads: pick the gendered words,
 /// fill the nickname, drop ruby notes and style tags.
-pub fn clean(text: &str, female: bool) -> String {
+pub fn clean(text: &str, female: bool, player: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find(['{', '<']) {
@@ -371,7 +371,9 @@ pub fn clean(text: &str, female: bool) -> String {
             if let Some(word) = token.strip_prefix(if female { "F#" } else { "M#" }) {
                 out.push_str(word);
             } else if token == "NICKNAME" {
-                out.push_str("Trailblazer");
+                out.push_str(player);
+            } else if token == "NON_BREAK_SPACE" {
+                out.push(' ');
             }
         }
         rest = &rest[i + j + 1..];
@@ -387,7 +389,7 @@ pub fn build_cues(lines: &[Line], text: &HashMap<u64, String>, stem: &str) -> Ve
     let mut out: Vec<Cue> = lines
         .iter()
         .filter_map(|l| {
-            let t = clean(text.get(&l.hash)?, female);
+            let t = clean(text.get(&l.hash)?, female, "Trailblazer");
             (!t.is_empty() && l.end > l.start).then_some(Cue { start: l.start, end: l.end, text: t })
         })
         .collect();
@@ -410,14 +412,52 @@ pub fn design_files(data_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The game's own UI font (covers Latin, Thai, kana, hangul and CJK).
-pub fn game_font(data_dir: &Path) -> Option<PathBuf> {
-    let p = data_dir.join("StreamingAssets/MiHoYoSDKRes/HttpServerResources/font/zh-cn.ttf");
-    p.is_file().then_some(p)
+/// The game's own UI font for a text language. Some games ship one file per
+/// language; in the others `zh-cn.ttf` covers everything.
+pub fn game_font(data_dir: &Path, lang: &str) -> Option<PathBuf> {
+    let dir = data_dir.join("StreamingAssets/MiHoYoSDKRes/HttpServerResources/font");
+    let same = format!("{lang}-{lang}");
+    let own = match lang {
+        "cn" | "chs" => "zh-cn",
+        "cht" => "zh-tw",
+        "jp" => "ja-jp",
+        "kr" => "ko-kr",
+        "en" => "en-us",
+        "vi" => "vi-vn",
+        _ => &same,
+    };
+    let files = [own, "zh-cn"].map(|n| dir.join(format!("{n}.ttf")));
+    files.into_iter().find(|p| p.is_file())
 }
 
-/// Family name inside `game_font`, as subtitle renderers look it up.
-pub const GAME_FONT_FAMILY: &str = "SDK_SC_Web";
+/// Family name inside a TTF file, as subtitle renderers look it up.
+pub fn font_family(ttf: &Path) -> Option<String> {
+    let mut f = File::open(ttf).ok()?;
+    let mut at = |p: u64, n: usize| -> Option<Vec<u8>> {
+        let mut b = vec![0u8; n];
+        f.seek(SeekFrom::Start(p)).ok()?;
+        f.read_exact(&mut b).ok()?;
+        Some(b)
+    };
+    let be16 = |b: &[u8], p: usize| Some(u16::from_be_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize);
+    let be32 = |b: &[u8], p: usize| Some(u32::from_be_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize);
+    let count = be16(&at(0, 12)?, 4)?;
+    let dir = at(12, count * 16)?;
+    let entry = dir.chunks_exact(16).find(|e| &e[..4] == b"name")?;
+    let t = at(be32(entry, 8)? as u64, be32(entry, 12)?.min(1 << 20))?;
+    let (names, strings) = (be16(&t, 2)?, be16(&t, 4)?);
+    (0..names).find_map(|i| {
+        let r = t.get(6 + i * 12..18 + i * 12)?;
+        // Windows platform, family name
+        if be16(r, 0)? != 3 || be16(r, 6)? != 1 {
+            return None;
+        }
+        let start = strings + be16(r, 10)?;
+        let raw = t.get(start..start + be16(r, 8)?)?;
+        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        String::from_utf16(&units).ok().filter(|s| !s.is_empty())
+    })
+}
 
 fn timestamp(seconds: f32, sep: char, hour_width: usize, decimals: u32) -> String {
     let scale = 10u64.pow(decimals);
@@ -510,8 +550,8 @@ mod tests {
         }
         let got = lookup_text(&tm, &HashSet::from([20]));
         assert_eq!(got.len(), 1);
-        assert_eq!(clean(&got[&20], true), "she 83 Trailblazerx");
-        assert_eq!(clean(&got[&20], false), "he 83 Trailblazerx");
+        assert_eq!(clean(&got[&20], true, "Trailblazer"), "she 83 Trailblazerx");
+        assert_eq!(clean(&got[&20], false, "Trailblazer"), "he 83 Trailblazerx");
     }
 
     #[test]

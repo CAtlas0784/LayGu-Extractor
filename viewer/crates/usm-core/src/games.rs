@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum GameId {
     Hsr,
@@ -126,6 +126,11 @@ impl GameId {
 
     /// Audio channel → (ISO 639-2 code, display title).
     pub fn audio_label(self, channel: u8, overrides: &HashMap<String, String>) -> (String, String) {
+        use crate::cue_audio::{LEAD_B, LEAD_G};
+        if self == GameId::Zzz && channel & (LEAD_B | LEAD_G) != 0 {
+            let (lang, title) = self.audio_label(channel & 15, overrides);
+            return (lang, format!("{title} · {}", if channel & LEAD_B != 0 { "Wise" } else { "Belle" }));
+        }
         if let Some(t) = overrides.get(&channel.to_string()) {
             let code = match t.to_lowercase().as_str() {
                 s if s.starts_with("chi") || s.starts_with("cn") || s.contains("chinese") => "chi",

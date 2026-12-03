@@ -23,7 +23,6 @@ import { Grid } from '@/components/Grid';
 import { Player } from '@/components/Player';
 import { Check, ExportDialog } from '@/components/ExportDialog';
 import { SubtitleExport } from '@/components/SubtitleExport';
-import { hasSubtitleSupport } from '@/components/Subtitles';
 import { MusicView } from '@/components/MusicView';
 import { SettingsView } from '@/components/SettingsView';
 
@@ -260,7 +259,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
         settings.export_skip_existing,
         settings.export_bgm_track,
         settings.export_music_files,
-        hasSubtitleSupport(game) ? settings.export_subtitles : [],
+        settings.export_subtitles,
         settings.export_srt,
       );
     } catch (e) {
@@ -582,7 +581,7 @@ function Shell({ settings, setSettings }: { settings: Settings; setSettings: (s:
             onClose={() => setExportList(null)}
             extra={
               <>
-                {hasSubtitleSupport(game) && <SubtitleExport game={game} settings={settings} onChange={updateSettings} />}
+                <SubtitleExport game={game} settings={settings} onChange={updateSettings} />
                 {exportList.some((i) => i.music.length > 0) && (
                   <>
                     <Check

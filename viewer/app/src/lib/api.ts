@@ -199,8 +199,9 @@ export const api = {
     subtitleLangs: string[],
     subtitleFiles: boolean,
   ) => invoke<string>('export_items', { game, rels, outDir, format, skipExisting, includeBgm, musicFiles, subtitleLangs, subtitleFiles }),
-  getSubtitles: (game: GameSlug, rel: string | null, lang: string | null) => invoke<SubtitleData>('get_subtitles', { game, rel, lang }),
-  subtitleFont: (game: GameSlug) => invoke<string | null>('subtitle_font', { game }),
+  getSubtitles: (game: GameSlug, rel: string | null, lang: string | null, channel: number | null = null) =>
+    invoke<SubtitleData>('get_subtitles', { game, rel, lang, channel }),
+  subtitleFont: (game: GameSlug, lang: string) => invoke<string | null>('subtitle_font', { game, lang }),
   prepareBgm: (game: GameSlug, rel: string) => invoke<string>('prepare_bgm', { game, rel }),
   cancelJob: (job: string) => invoke<void>('cancel_job', { job }),
   getSettings: () => invoke<Settings>('get_settings'),

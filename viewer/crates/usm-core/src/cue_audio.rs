@@ -38,7 +38,8 @@ pub struct Source {
 pub struct CueAudio {
     /// Music and effects.
     pub base: Vec<Source>,
-    /// Voice by language folder ("en", "jp", …).
+    /// Voice by language folder ("en", "jp", …). When the video is the same for
+    /// both leads but the voice is not: "en-b" (Wise) and "en-g" (Belle).
     pub voice: BTreeMap<String, Vec<Source>>,
 }
 
@@ -46,20 +47,38 @@ pub struct CueAudio {
 pub const LANGS: [&str; 4] = ["cn", "en", "jp", "kr"];
 /// Channel used when a video has sound but no voice.
 pub const NO_VOICE: u8 = 9;
+/// Added to a language's channel: which lead's voice.
+pub const LEAD_B: u8 = 16;
+pub const LEAD_G: u8 = 32;
+/// Added to a channel to leave out music and effects.
+pub const VOICE_ONLY: u8 = 64;
+const LEADS: [(u8, &str); 3] = [(0, ""), (LEAD_B, "-b"), (LEAD_G, "-g")];
 
 impl CueAudio {
     pub fn channels(&self) -> Vec<u8> {
-        let v: Vec<u8> = (0..LANGS.len()).filter(|&i| self.voice.contains_key(LANGS[i])).map(|i| i as u8).collect();
+        let v: Vec<u8> = (0..LANGS.len())
+            .flat_map(|i| LEADS.map(|(add, end)| (i as u8 + add, format!("{}{end}", LANGS[i]))))
+            .filter(|(_, key)| self.voice.contains_key(key))
+            .map(|(c, _)| c)
+            .collect();
         if v.is_empty() && !self.base.is_empty() {
             return vec![NO_VOICE];
         }
         v
     }
 
+    /// Full mixes plus the voice-only and music-only versions of them.
+    pub fn playable(&self, channel: u8) -> bool {
+        let all = self.channels();
+        all.contains(&channel) || (channel == NO_VOICE && !self.base.is_empty()) || (channel & VOICE_ONLY != 0 && all.contains(&(channel & !VOICE_ONLY)))
+    }
+
     /// What to mix for a channel.
     pub fn sources(&self, channel: u8) -> Vec<&Source> {
-        let voice = LANGS.get(channel as usize).and_then(|l| self.voice.get(*l));
-        self.base.iter().chain(voice.into_iter().flatten()).collect()
+        let lead = LEADS.iter().find(|(add, _)| *add == channel & (LEAD_B | LEAD_G)).map_or("", |l| l.1);
+        let voice = LANGS.get((channel & 15) as usize).and_then(|l| self.voice.get(&format!("{l}{lead}")));
+        let base: &[Source] = if channel & VOICE_ONLY != 0 { &[] } else { &self.base };
+        base.iter().chain(voice.into_iter().flatten()).collect()
     }
 }
 
@@ -355,6 +374,13 @@ pub fn build(data_dir: &Path, stems: &[String]) -> HashMap<String, CueAudio> {
             let v = resolve(&voice_events(stem), bank, shared, &pcks);
             if !v.is_empty() {
                 c.voice.insert(lang.clone(), v);
+                continue;
+            }
+            for (end, lead) in [("-b", "B"), ("-g", "G")] {
+                let v = resolve(&[format!("play_vo_{stem}{lead}")], bank, shared, &pcks);
+                if !v.is_empty() {
+                    c.voice.insert(format!("{lang}{end}"), v);
+                }
             }
         }
         if c != CueAudio::default() {
@@ -430,6 +456,13 @@ mod tests {
         assert_eq!(c.channels(), vec![2]);
         assert_eq!(c.sources(2).len(), 2);
         assert_eq!(c.sources(NO_VOICE).len(), 1);
+        assert_eq!(c.sources(2 + VOICE_ONLY).len(), 1);
+        assert!(c.playable(NO_VOICE) && c.playable(2 + VOICE_ONLY) && !c.playable(1));
+        let voice = c.voice.remove("jp").unwrap();
+        c.voice.insert("jp-b".into(), voice.clone());
+        c.voice.insert("jp-g".into(), voice);
+        assert_eq!(c.channels(), vec![2 + LEAD_B, 2 + LEAD_G]);
+        assert_eq!(c.sources(2 + LEAD_G).len(), 2);
     }
 
     #[test]

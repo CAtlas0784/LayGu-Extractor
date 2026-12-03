@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use usm_core::games::GameId;
@@ -107,6 +108,11 @@ struct PlayInfo {
     cached: bool,
 }
 
+/// One preview (or BGM) at a time: a cancelled one must finish cleaning up before
+/// the next starts, since they share a work folder and partial output.
+static PREPARING: Mutex<()> = Mutex::new(());
+static PREPARING_BGM: Mutex<()> = Mutex::new(());
+
 #[tauri::command]
 async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>) -> Result<PlayInfo, String> {
     let id = parse_game(&game)?;
@@ -126,8 +132,12 @@ async fn prepare_play(st: St<'_>, game: String, rel: String, channel: Option<u8>
         // silent files (ZZZ) get their sound from the game's sound packages
         let outside = if info.audio_channels.is_empty() { cue_audio::channels(id, &f.stem) } else { vec![] };
         let available = if outside.is_empty() { &info.audio_channels } else { &outside };
-        let ch = channel.filter(|c| available.contains(c)).or(available.first().copied());
+        let ch = channel.filter(|c| available.contains(c) || cue_audio::playable(id, &f.stem, *c)).or(available.first().copied());
         let out = st.cache_path(id, &f, ch, ext);
+        let _one = (!out.is_file()).then(|| PREPARING.lock());
+        if flag.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
         if out.is_file() {
             // touch for LRU
             let _ = std::fs::File::options().append(true).open(&out).and_then(|fh| fh.set_modified(std::time::SystemTime::now()));
@@ -199,8 +209,7 @@ fn export_items(
         let labels = st.audio_labels(id);
         let label_fn = |c: u8| id.audio_label(c, &labels);
         let cancel = flag_fn(&flag);
-        let subs = (!subtitle_langs.is_empty()).then(|| subtitles::refresh(&st, id));
-        let font = subs.as_ref().and_then(|_| subtitles::font(&st, id));
+        let subs = (!subtitle_langs.is_empty()).then(|| subtitles::current(&st, id));
         let mut p = ExportProgress { job: job.clone(), done: 0, total: rels.len(), current: String::new(), ok: 0, skipped: 0, failed: vec![], finished: false, out_dir: out_dir.clone() };
         for rel in &rels {
             if cancel() {
@@ -217,7 +226,7 @@ fn export_items(
                     music::export_cutscene_music(&st, id, rel, &f.stem, Path::new(&out_dir), skip_existing, &cancel)?;
                 }
                 if let Some(c) = subs.as_ref().filter(|_| subtitle_files) {
-                    subtitles::export_sidecars(c, &f.stem, &subtitle_langs, Path::new(&out_dir), skip_existing)?;
+                    subtitles::export_sidecars(c, &f.stem, subtitles::export_voice(id, &f.stem), &subtitle_langs, Path::new(&out_dir), skip_existing)?;
                 }
                 if skip_existing && out.is_file() {
                     return Ok(false);
@@ -231,7 +240,7 @@ fn export_items(
                     extra.extend(music::bgm_track(&st, id, rel, &work, &work.join("bgm.wav"), &cancel)?);
                 }
                 let mut tracks = match &subs {
-                    Some(c) => subtitles::export_tracks(c, &f.stem, &subtitle_langs, container == Container::ExportMkv, font.clone(), &work)?,
+                    Some(c) => subtitles::export_tracks(c, &f.stem, subtitles::export_voice(id, &f.stem), &subtitle_langs, container == Container::ExportMkv, |l| subtitles::font(&st, id, l), &work)?,
                     None => media::Subs::default(),
                 };
                 tracks.fit_audio = fit;
@@ -296,6 +305,7 @@ async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, St
     tauri::async_runtime::spawn_blocking(move || {
         let f = st.find_file(id, &rel).ok_or("file not in library (rescan)")?;
         let out = st.cache_path(id, &f, Some(music::BGM_CHANNEL), "webm");
+        let _one = (!out.is_file()).then(|| PREPARING_BGM.lock());
         if out.is_file() {
             return Ok(out.to_string_lossy().into_owned());
         }
@@ -320,23 +330,23 @@ async fn prepare_bgm(st: St<'_>, game: String, rel: String) -> Result<String, St
 }
 
 #[tauri::command]
-async fn get_subtitles(st: St<'_>, game: String, rel: Option<String>, lang: Option<String>) -> Result<subtitles::Subtitles, String> {
+async fn get_subtitles(st: St<'_>, game: String, rel: Option<String>, lang: Option<String>, channel: Option<u8>) -> Result<subtitles::Subtitles, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         // without a video this only lists the languages (export dialog)
         let stem = rel.and_then(|r| st.find_file(id, &r)).map(|f| f.stem).unwrap_or_default();
-        subtitles::get(&st, id, &stem, lang.as_deref())
+        subtitles::get(&st, id, &stem, lang.as_deref(), channel)
     })
     .await
     .map_err(err)
 }
 
 #[tauri::command]
-async fn subtitle_font(st: St<'_>, game: String) -> Result<Option<String>, String> {
+async fn subtitle_font(st: St<'_>, game: String, lang: String) -> Result<Option<String>, String> {
     let id = parse_game(&game)?;
     let st = st.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || subtitles::font(&st, id).map(|p| p.to_string_lossy().into_owned())).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || subtitles::font(&st, id, &lang).map(|p| p.to_string_lossy().into_owned())).await.map_err(err)
 }
 
 #[tauri::command]

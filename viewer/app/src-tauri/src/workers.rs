@@ -116,21 +116,24 @@ pub fn scan_and_emit(app: &AppHandle, st: &Arc<AppState>, id: GameId, reason: &s
                 });
             }
             {
-                let st = st.clone();
+                let (app, st) = (app.clone(), st.clone());
                 std::thread::spawn(move || {
                     crate::subtitles::refresh(&st, id);
+                    let _ = app.emit("subtitles-updated", id.slug());
                 });
             }
             if id == GameId::Zzz {
                 let (app, st) = (app.clone(), st.clone());
                 std::thread::spawn(move || {
-                    if crate::cue_audio::refresh(&st, id) {
+                    let reload = || {
+                        let _ = app.emit("music-updated", id.slug());
+                    };
+                    if crate::cue_audio::refresh(&st, id, reload) {
                         let _ = app.emit("music-updated", id.slug()); // reloads the list
                     }
                 });
             }
-            // ZZZ videos are silent files: there is nothing to match music against
-            if st.settings.read().auto_music && id != GameId::Zzz {
+            if st.settings.read().auto_music {
                 let (app, st) = (app.clone(), st.clone());
                 std::thread::spawn(move || {
                     if let Err(e) = crate::music::analyze(&app, &st, id) {
